@@ -1,0 +1,71 @@
+// Copyright 2026 The x448-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A key exchange, with both sides in one program.
+
+#![targets("x86_64-linux")]
+
+use x448::{PublicKey, Secret};
+
+ghost { from Rattle.x448.specs use clamped, diffie_hellman, public_key };
+
+/// What Alice computes: the shared secret of her secret key and Bob's public key, which she makes here from his secret
+/// key. The contract says that it is the function of RFC 7748, unless that gives 56 zero bytes.
+#[total]
+pub fn for_alice(alice: [u8; 56], bob: [u8; 56]) -> Option<[u8; 56]>
+    ensures { result ≡ diffie_hellman (clamped alice) (public_key (clamped bob)) }
+{
+    let alice = Secret::from(alice);
+    let bob_public = PublicKey::from(&Secret::from(bob));
+    match alice.as_diffie_hellman(&bob_public) {
+        Some(shared) => Some(*shared.as_bytes()),
+        None => None,
+    }
+}
+
+/// Prints bytes as digits.
+#[unconfined]
+fn show(name: &str, bytes: &[u8]) {
+    print!("{}: ", name);
+    for byte in bytes {
+        print!("{:02x}", *byte);
+    }
+    println!();
+}
+
+#[unconfined]
+fn main() {
+    // The keys of RFC 7748, section 6.2. Everybody knows them, so they are no secrets.
+    let alice = [
+        0x9a, 0x8f, 0x49, 0x25, 0xd1, 0x51, 0x9f, 0x57, 0x75, 0xcf, 0x46, 0xb0, 0x4b, 0x58, 0x00, 0xd4, 0xee, 0x9e,
+        0xe8, 0xba, 0xe8, 0xbc, 0x55, 0x65, 0xd4, 0x98, 0xc2, 0x8d, 0xd9, 0xc9, 0xba, 0xf5, 0x74, 0xa9, 0x41, 0x97,
+        0x44, 0x89, 0x73, 0x91, 0x00, 0x63, 0x82, 0xa6, 0xf1, 0x27, 0xab, 0x1d, 0x9a, 0xc2, 0xd8, 0xc0, 0xa5, 0x98,
+        0x72, 0x6b,
+    ];
+    let bob = [
+        0x1c, 0x30, 0x6a, 0x7a, 0xc2, 0xa0, 0xe2, 0xe0, 0x99, 0x0b, 0x29, 0x44, 0x70, 0xcb, 0xa3, 0x39, 0xe6, 0x45,
+        0x37, 0x72, 0xb0, 0x75, 0x81, 0x1d, 0x8f, 0xad, 0x0d, 0x1d, 0x69, 0x27, 0xc1, 0x20, 0xbb, 0x5e, 0xe8, 0x97,
+        0x2b, 0x0d, 0x3e, 0x21, 0x37, 0x4c, 0x9c, 0x92, 0x1b, 0x09, 0xd1, 0xb0, 0x36, 0x6f, 0x10, 0xb6, 0x51, 0x73,
+        0x99, 0x2d,
+    ];
+    show("Alice's public key", PublicKey::from(&Secret::from(alice)).as_bytes());
+    show("Bob's public key", PublicKey::from(&Secret::from(bob)).as_bytes());
+    let one = for_alice(alice, bob);
+    let other = for_alice(bob, alice);
+    match (one, other) {
+        (Some(one), Some(other)) => {
+            show("their shared secret", &one);
+            println!("both sides agree: {}", one == other);
+        }
+        _ => println!("a shared secret was zero"),
+    }
+
+    // A public key of low order is refused.
+    println!("the public key 1 is accepted: {}", PublicKey::from_bytes(&X448_ONE).is_some());
+}
+
+/// The u-coordinate 1, which is of low order.
+const X448_ONE: [u8; 56] = [
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];

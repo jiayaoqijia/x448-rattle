@@ -1,0 +1,40 @@
+// Copyright 2026 The x448-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A generator that gives the same 56 bytes again and again, so that both programs make the same secret keys.
+
+use rand_core::{Infallible, TryCryptoRng, TryRng};
+
+#[derive(Clone, Copy)]
+pub struct Fixed {
+    pub bytes: [u8; 56],
+}
+
+impl TryRng for Fixed {
+    type Error = Infallible;
+
+    ghost gives_u32 = { λ _ _ _. ⊤ };
+    ghost gives_u64 = { λ _ _ _. ⊤ };
+    ghost gives_bytes = { λ _ _ _. ⊤ };
+    ghost fails = { λ _. ⊥ };
+
+    #[total]
+    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
+        Ok(0)
+    }
+
+    #[total]
+    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
+        Ok(0)
+    }
+
+    #[total]
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Infallible> {
+        for i in 0..dst.len() {
+            dst[i] = self.bytes[i % 56];
+        }
+        Ok(())
+    }
+}
+
+impl TryCryptoRng for Fixed {}

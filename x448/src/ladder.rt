@@ -1,0 +1,113 @@
+// Copyright 2026 The x448-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The function X448 (RFC 7748, section 5): decoding, the Montgomery ladder, and encoding.
+//!
+//! The ladder is the RFC's pseudocode, with the same names. The source has no branch and no place in memory that
+//! depends on the scalar or on the u-coordinate, but no proof covers the time that this takes, and the compiler may
+//! add branches.
+
+use std::marker::Model;
+
+use crate::bytes::{Number, load, store};
+use crate::field::{A24, Fe, ONE, ZERO, add, choose, from_number, inverse, mul, number, square, sub, times};
+
+/// `decodeScalar448`: two bits are cleared at the low end, and bit 447 is set.
+fn decode_scalar(k: &[u8; 56]) -> Number
+    ensures { result ≡ specs.decode_scalar k.now }
+{
+    let mut k_list = *k;
+    k_list[0] &= 252;
+    k_list[55] |= 128;
+    load(&k_list)
+}
+
+/// `(k >> t) & 1`. Which word it reads depends on `t` only.
+#[inline(always)]
+fn bit(k: Number, t: u32) -> u64
+    requires { t < 448 }
+    ensures { (result ≡ k / 2 ^ t % 2) × (result < 2) }
+{
+    let word = if t < 64 {
+        k.w0
+    } else if t < 128 {
+        k.w1
+    } else if t < 192 {
+        k.w2
+    } else if t < 256 {
+        k.w3
+    } else if t < 320 {
+        k.w4
+    } else if t < 384 {
+        k.w5
+    } else {
+        k.w6
+    };
+    (word >> (t % 64)) & 1
+}
+
+/// The variables that the RFC's loop changes.
+#[derive(Clone, Copy)]
+struct Ladder {
+    x_2: Fe,
+    z_2: Fe,
+    x_3: Fe,
+    z_3: Fe,
+    swap: u64,
+    ghost bit: { swap < 2 },
+}
+
+impl Model for Ladder {
+    ghost Value = { specs.Ladder };
+    ghost Ladder = { λ x_2 z_2 x_3 z_3 swap. record { x_2 = x_2; z_2 = z_2; x_3 = x_3; z_3 = z_3; swap = swap } };
+}
+
+/// One pass of the loop.
+#[inline(always)]
+fn pass(x_1: Fe, k_t: u64, s: Ladder) -> Ladder
+    requires { k_t < 2 }
+    ensures { result ≡ specs.pass x_1 k_t s }
+{
+    let swap = s.swap ^ k_t;
+    let x_2 = choose(swap, s.x_3, s.x_2);
+    let x_3 = choose(swap, s.x_2, s.x_3);
+    let z_2 = choose(swap, s.z_3, s.z_2);
+    let z_3 = choose(swap, s.z_2, s.z_3);
+    let a = add(x_2, z_2);
+    let aa = square(a);
+    let b = sub(x_2, z_2);
+    let bb = square(b);
+    let e = sub(aa, bb);
+    let c = add(x_3, z_3);
+    let d = sub(x_3, z_3);
+    let da = mul(d, a);
+    let cb = mul(c, b);
+    Ladder {
+        x_3: square(add(da, cb)),
+        z_3: mul(x_1.sum(), square(sub(da, cb)).sum()),
+        x_2: times(aa, bb),
+        z_2: mul(e, add(aa, mul(A24.sum(), e))),
+        swap: k_t,
+    }
+}
+
+/// The ladder for a scalar and a u-coordinate that are numbers already.
+pub(crate) fn ladder(k: Number, x_1: Fe) -> Fe
+    ensures { result ≡ specs.ladder k x_1 }
+{
+    let mut s = Ladder { x_2: ONE, z_2: ZERO, x_3: x_1, z_3: ONE, swap: 0 };
+    for n in 0..448u32 {
+        s = pass(x_1, bit(k, 447 - n), s);
+    }
+    let x_2 = choose(s.swap, s.x_3, s.x_2);
+    let z_2 = choose(s.swap, s.z_3, s.z_2);
+    times(x_2, inverse(z_2))
+}
+
+/// The function X448 of RFC 7748 on bytes: `k` is the scalar and `u` the u-coordinate. With `X448_BASEPOINT_BYTES` as
+/// `u`, the result is the public key of `k`.
+pub(crate) fn x448(k: &[u8; 56], u: &[u8; 56]) -> [u8; 56]
+    ensures { result ≡ specs.x448 k.now u.now }
+{
+    store(number(ladder(decode_scalar(k), from_number(load(u)))))
+}

@@ -1,0 +1,163 @@
+-- Copyright 2026 The x448-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The scalar's bits, the passes of the ladder, and X448 on bytes.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Ladder ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.x448.crate.needs use
+    ladder-bit-returns-goal, ladder-decode_scalar-returns-goal, ladder-ladder-loop-n-init-goal,
+    ladder-ladder-loop-n-preserved-goal, ladder-ladder-returns-goal, ladder-pass-returns-goal,
+    ladder-x448-returns-goal
+from Rattle.x448.specs use
+    clamped, decode_scalar, decode_u_coordinate, encode_u_coordinate, ladder, p, pass, passes, x448
+from Rattle.x448.specs.Limbs use words
+from native.Bits use bit_and-two-pow-sub-one, two-pow-pos
+from native.List use get_elem?, get_or, set
+from native.Nat use add-mul-div_left, div-div-eq-div-mul, mod-eq_of_lt, pow-add, pow-suc
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The scalar
+
+pub got : (l : List ℕ) (i v : ℕ) → get_elem? l i ≡ some v → get_or l i 0 ≡ v
+got [] i v is = absurd (cc is)
+got (x ∷ l) zero v is = cc is
+got (x ∷ l) (suc i) v is = got l i v is
+
+pub ladder-decode_scalar-returns {𝓁} : ladder-decode_scalar-returns-goal {𝓁}
+unfolding decode_scalar clamped
+ladder-decode_scalar-returns known =
+    let k = known.args.k.now in
+    let a = known.element-k_list.value in
+    let b = known.element-k_list-2.value in
+    let first = set k 0 (bit_and a 252) in
+    let is_a : get_or k 0 0 ≡ a = got k 0 a known.element-k_list.is in
+    let is_b : get_or first 55 0 ≡ b = got first 55 b known.element-k_list-2.is in
+    known.load.ensures.value ∙ sym (rw (is_a, is_b) refl)
+
+-- A word's bits are not changed by what stands above the word.
+low_bits : (w hi r : ℕ) → r < 64 → (w + 2 ^ 64 * hi) / 2 ^ r % 2 ≡ w / 2 ^ r % 2
+low_bits w hi r small =
+    let c = 2 ^ r in
+    let m = 2 ^ (63 - r) in
+    let split : 2 ^ 64 ≡ c * (2 * m) =
+        ap (λ n. 2 ^ n) {x = 64} {y = r + suc (63 - r)} (omega only small) ∙ pow-add 2 r (suc (63 - r))
+          ∙ ap (λ x. c * x) (pow-suc 2 (63 - r) ∙ omega) in
+    let moved : w + 2 ^ 64 * hi ≡ w + c * (2 * (m * hi)) = ap (λ x. w + x * hi) split ∙ omega in
+    ap (λ x. x / c % 2) moved ∙ ap (λ x. x % 2) (add-mul-div_left w (2 * (m * hi)) (two-pow-pos r)) ∙ omega
+
+-- Bit t of a number is a bit of the word that begins at bit a, if t is in that word.
+in_word : (n w hi a t : ℕ) → n / 2 ^ a ≡ w + 2 ^ 64 * hi → a ≤ t → t < a + 64 → a % 64 ≡ 0
+    → bit_and (w / 2 ^ (t % 64)) 1 ≡ n / 2 ^ t % 2
+in_word n w hi a t word from to even =
+    let r = t % 64 in
+    let place : t ≡ a + r = omega only (from, to, even) in
+    bit_and-two-pow-sub-one 1 (w / 2 ^ r) ∙ sym (low_bits w hi r omega) ∙ ap (λ x. x / 2 ^ r % 2) (sym word)
+      ∙ ap (λ x. x % 2) (div-div-eq-div-mul n (2 ^ a) (2 ^ r)) ∙ ap (λ x. n / x % 2) (sym (pow-add 2 a r))
+      ∙ ap (λ x. n / 2 ^ x % 2) (sym place)
+
+one_bit : (x : ℕ) → bit_and x 1 < 2
+one_bit x = omega only (bit_and-two-pow-sub-one 1 x)
+
+pub ladder-bit-returns {𝓁} : ladder-bit-returns-goal {𝓁}
+ladder-bit-returns known =
+    let w = known.fields_of-k in
+    let small = known.ranges-fields_of-k in
+    let t = known.args.t in
+    let n = words w.w0 w.w1 w.w2 w.w3 w.w4 w.w5 w.w6 in
+    let picked : bit_and (known.if-t-lt64.word / 2 ^ (t % 64)) 1 ≡ n / 2 ^ t % 2 =
+      elim known.if-t-lt64.branch [
+        | inl first ↦
+          ap (λ x. bit_and (x / 2 ^ (t % 64)) 1) (first.word-is)
+            ∙ in_word n w.w0 (w.w1 + 2 ^ 64 * w.w2 + 2 ^ 128 * w.w3 + 2 ^ 192 * w.w4 + 2 ^ 256 * w.w5 + 2 ^ 320 * w.w6) 0 t (omega only small.k-w0)
+                omega (omega only first.if-t-lt64.is) refl
+        | inr not0 ↦
+          elim not0.if-t-lt128.branch [
+            | inl second ↦
+              ap (λ x. bit_and (x / 2 ^ (t % 64)) 1) (not0.word-is ∙ second.word-is)
+                ∙ in_word n w.w1 (w.w2 + 2 ^ 64 * w.w3 + 2 ^ 128 * w.w4 + 2 ^ 192 * w.w5 + 2 ^ 256 * w.w6) 64 t (omega only (small.k-w0))
+                    (omega only not0.if-t-lt64.is) (omega only second.if-t-lt128.is) refl
+            | inr not1 ↦
+              elim not1.if-t-lt192.branch [
+                | inl third ↦
+                  ap (λ x. bit_and (x / 2 ^ (t % 64)) 1) (not0.word-is ∙ not1.word-is ∙ third.word-is)
+                    ∙ in_word n w.w2 (w.w3 + 2 ^ 64 * w.w4 + 2 ^ 128 * w.w5 + 2 ^ 192 * w.w6) 128 t (omega only (small.k-w0, small.k-w1))
+                        (omega only not1.if-t-lt128.is) (omega only third.if-t-lt192.is) refl
+                | inr not2 ↦
+                  elim not2.if-t-lt256.branch [
+                    | inl fourth ↦
+                      ap (λ x. bit_and (x / 2 ^ (t % 64)) 1) (not0.word-is ∙ not1.word-is ∙ not2.word-is ∙ fourth.word-is)
+                        ∙ in_word n w.w3 (w.w4 + 2 ^ 64 * w.w5 + 2 ^ 128 * w.w6) 192 t (omega only (small.k-w0, small.k-w1, small.k-w2))
+                            (omega only not2.if-t-lt192.is) (omega only fourth.if-t-lt256.is) refl
+                    | inr not3 ↦
+                      elim not3.if-t-lt320.branch [
+                        | inl fifth ↦
+                          ap (λ x. bit_and (x / 2 ^ (t % 64)) 1) (not0.word-is ∙ not1.word-is ∙ not2.word-is ∙ not3.word-is ∙ fifth.word-is)
+                            ∙ in_word n w.w4 (w.w5 + 2 ^ 64 * w.w6) 256 t (omega only (small.k-w0, small.k-w1, small.k-w2, small.k-w3))
+                                (omega only not3.if-t-lt256.is) (omega only fifth.if-t-lt320.is) refl
+                        | inr not4 ↦
+                          elim not4.if-t-lt384.branch [
+                            | inl sixth ↦
+                              ap (λ x. bit_and (x / 2 ^ (t % 64)) 1) (not0.word-is ∙ not1.word-is ∙ not2.word-is ∙ not3.word-is ∙ not4.word-is ∙ sixth.word-is)
+                                ∙ in_word n w.w5 (w.w6) 320 t (omega only (small.k-w0, small.k-w1, small.k-w2, small.k-w3, small.k-w4))
+                                    (omega only not4.if-t-lt320.is) (omega only sixth.if-t-lt384.is) refl
+                            | inr not5 ↦
+                              ap (λ x. bit_and (x / 2 ^ (t % 64)) 1) (not0.word-is ∙ not1.word-is ∙ not2.word-is ∙ not3.word-is ∙ not4.word-is ∙ not5.word-is)
+                                ∙ in_word n w.w6 0 384 t (omega only (small.k-w0, small.k-w1, small.k-w2, small.k-w3, small.k-w4, small.k-w5))
+                                    (omega only not5.if-t-lt384.is) (omega only known.requires) refl
+                          ]
+                      ]
+                  ]
+              ]
+          ]
+      ] in
+    (picked ∙ ap (λ k. k / 2 ^ t % 2) (sym w.is), one_bit (known.if-t-lt64.word / 2 ^ (t % 64)))
+
+-- ---- The ladder
+
+pub ladder-pass-returns {𝓁} : ladder-pass-returns-goal {𝓁}
+unfolding pass
+ladder-pass-returns known = grind_qf
+
+pub ladder-ladder-loop-n-init {𝓁} : ladder-ladder-loop-n-init-goal {𝓁}
+unfolding passes
+ladder-ladder-loop-n-init known = refl
+
+pub ladder-ladder-loop-n-preserved {𝓁} : ladder-ladder-loop-n-preserved-goal {𝓁}
+unfolding passes
+ladder-ladder-loop-n-preserved known =
+    let n = known.loop-n.n in
+    let k = known.args.k in
+    let x_1 = known.args.x_1 in
+    let next : (n + 1) % 2 ^ 32 ≡ suc n = omega only known.loop-n-test.is in
+    known.pass-s.ensures.value ∙ ap (λ b. pass x_1 b known.loop-n.s) known.bit.ensures.value.0
+      ∙ ap (pass x_1 (k / 2 ^ (447 - n) % 2)) known.loop-n.invariant ∙ ap (passes k x_1) (sym next)
+
+pub ladder-ladder-returns {𝓁} : ladder-ladder-returns-goal {𝓁}
+unfolding ladder
+ladder-ladder-returns known =
+    let all : known.loop-n.n ≡ 448 = omega only (known.loop-n.is-between, known.loop-n-test.is) in
+    grind_qf only (all, known.loop-n.invariant, known.fields_of-s.is, known.choose-x_2.ensures.value,
+      known.choose-z_2.ensures.value, known.inverse.ensures.value, known.times.ensures.value)
+
+-- ---- Bytes
+
+pub ladder-x448-returns {𝓁} : ladder-x448-returns-goal {𝓁}
+unfolding x448 encode_u_coordinate decode_u_coordinate
+ladder-x448-returns known =
+    let u = known.args.u.now in
+    let k = known.args.k.now in
+    let x_1 : known.from_number.result ≡ decode_u_coordinate u % p =
+        known.from_number.ensures.value ∙ ap (λ n. n % p) known.load.ensures.value in
+    let result : known.ladder.result ≡ ladder (decode_scalar k) (decode_u_coordinate u % p) =
+        known.ladder.ensures.value ∙ ap (λ n. ladder n known.from_number.result) known.decode_scalar.ensures.value
+          ∙ ap (ladder (decode_scalar k)) x_1 in
+    known.store.ensures.value ∙ ap (little_endian 56) (known.number.ensures.value.0)
+      ∙ ap (little_endian 56) (sym (mod-eq_of_lt known.number.ensures.value.1))
+      ∙ ap (λ n. little_endian 56 (n % p)) result

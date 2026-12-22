@@ -1,0 +1,187 @@
+// Copyright 2026 The x448-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Public keys, secret keys and shared secrets. A contract sees the bytes of each.
+//!
+//! Nothing here is wiped from memory when it is dropped.
+
+use std::marker::Model;
+
+use rand_core::CryptoRng;
+
+use crate::bytes::{is_zero, load, low_order};
+use crate::field::{from_number, number};
+use crate::ladder::x448;
+
+
+/// A public key: the 56 bytes of a u-coordinate, kept as they are.
+#[derive(Clone, Copy)]
+pub struct PublicKey {
+    bytes: [u8; 56],
+}
+
+impl Model for PublicKey {
+    ghost Value = { List ℕ };
+    ghost PublicKey = { λ bytes. bytes };
+}
+
+/// The result of a Diffie-Hellman exchange: 56 bytes, as a public key has.
+pub type SharedSecret = PublicKey;
+
+/// The bytes of a u-coordinate, if there are 56 of them.
+fn to_array(bytes: &[u8]) -> Option<[u8; 56]>
+    ensures { result ≡ specs.to_array bytes.now }
+{
+    match bytes.as_array() {
+        Some(array) => Some(*array),
+        None => None,
+    }
+}
+
+/// Whether the u-coordinate of the bytes, reduced modulo p, is 0, 1 or p - 1.
+fn is_low_order(bytes: &[u8; 56]) -> bool
+    ensures { result ≡ specs.is_low_order bytes.now }
+{
+    low_order(number(from_number(load(bytes))))
+}
+
+impl PublicKey {
+    /// The public key of these bytes, if there are 56 of them and their u-coordinate, reduced modulo p, is not 0, 1 or
+    /// p - 1, the u-coordinates of the points of low order. This branches on the public key only.
+    pub fn from_bytes(bytes: &[u8]) -> Option<PublicKey>
+        ensures { result ≡ specs.checked bytes.now }
+    {
+        match to_array(bytes) {
+            Some(array) => {
+                if is_low_order(&array) {
+                    None
+                } else {
+                    Some(PublicKey { bytes: array })
+                }
+            }
+            None => None,
+        }
+    }
+
+    /// The public key of these bytes, if there are 56 of them.
+    pub fn from_bytes_unchecked(bytes: &[u8]) -> Option<PublicKey>
+        ensures { result ≡ specs.to_array bytes.now }
+    {
+        match to_array(bytes) {
+            Some(array) => Some(PublicKey { bytes: array }),
+            None => None,
+        }
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 56]
+        ensures { result.now ≡ self.now }
+    {
+        &self.bytes
+    }
+}
+
+/// A secret key: 56 bytes, clamped as RFC 7748 says (the two lowest bits cleared and the highest set).
+#[derive(Clone, Drop)]
+pub struct Secret {
+    bytes: [u8; 56],
+}
+
+impl Model for Secret {
+    ghost Value = { List ℕ };
+    ghost Secret = { λ bytes. bytes };
+}
+
+/// `k[0] &= 252` and `k[55] |= 128`.
+fn clamp(bytes: [u8; 56]) -> [u8; 56]
+    ensures { result ≡ specs.clamped bytes }
+{
+    let mut bytes = bytes;
+    bytes[0] &= 252;
+    bytes[55] |= 128;
+    bytes
+}
+
+impl From<[u8; 56]> for Secret {
+    ghost from_gives = { λ bytes result. result ≡ specs.clamped bytes };
+
+    fn from(bytes: [u8; 56]) -> Secret {
+        Secret { bytes: clamp(bytes) }
+    }
+}
+
+impl From<&Secret> for PublicKey {
+    ghost from_gives = { λ secret result. result ≡ specs.public_key secret.now };
+
+    fn from(secret: &Secret) -> PublicKey {
+        PublicKey { bytes: x448(&secret.bytes, &crate::X448_BASEPOINT_BYTES) }
+    }
+}
+
+impl Secret {
+    /// A secret key of 56 bytes from the generator, clamped.
+    pub fn new<T: CryptoRng>(csprng: &mut T) -> Secret
+        ensures {
+            (bytes : List ℕ) × (length bytes ≡ 56) × T-TryRng.gives_bytes csprng.old bytes csprng.new
+              × (result ≡ specs.clamped bytes)
+        }
+    {
+        let mut bytes = [0u8; 56];
+        csprng.fill_bytes(&mut bytes);
+        Secret { bytes: clamp(bytes) }
+    }
+
+    /// The secret key of these bytes, clamped, if there are 56 of them.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Secret>
+        ensures { result ≡ specs.secret_of bytes.now }
+    {
+        match to_array(bytes) {
+            Some(array) => Some(Secret { bytes: clamp(array) }),
+            None => None,
+        }
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 56]
+        ensures { result.now ≡ self.now }
+    {
+        &self.bytes
+    }
+
+    /// The shared secret with the holder of `public_key`, unless it is 56 zero bytes (RFC 7748, section 6.2). Whether
+    /// it is zero is decided once, from all of its bytes.
+    pub fn as_diffie_hellman(&self, public_key: &PublicKey) -> Option<SharedSecret>
+        ensures { result ≡ specs.diffie_hellman self.now public_key.now }
+    {
+        let shared = x448(&self.bytes, &public_key.bytes);
+        if is_zero(load(&shared)) {
+            None
+        } else {
+            Some(PublicKey { bytes: shared })
+        }
+    }
+
+    /// The same, for a secret key that is used once.
+    pub fn to_diffie_hellman(self, public_key: &PublicKey) -> Option<SharedSecret>
+        ensures { result ≡ specs.diffie_hellman self public_key.now }
+    {
+        self.as_diffie_hellman(public_key)
+    }
+}
+
+/// X448 of the scalar and the u-coordinate, unless the result is 56 zero bytes (RFC 7748, section 6.2).
+pub fn x448_checked(scalar_bytes: [u8; 56], point_bytes: [u8; 56]) -> Option<[u8; 56]>
+    ensures { result ≡ specs.diffie_hellman scalar_bytes point_bytes }
+{
+    let shared = x448(&scalar_bytes, &point_bytes);
+    if is_zero(load(&shared)) {
+        None
+    } else {
+        Some(shared)
+    }
+}
+
+/// X448 of the scalar and the u-coordinate, whatever they are.
+pub fn x448_unchecked(scalar_bytes: [u8; 56], point_bytes: [u8; 56]) -> [u8; 56]
+    ensures { result ≡ specs.x448 scalar_bytes point_bytes }
+{
+    x448(&scalar_bytes, &point_bytes)
+}

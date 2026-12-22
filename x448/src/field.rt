@@ -1,0 +1,307 @@
+// Copyright 2026 The x448-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Numbers modulo p = 2^448 - 2^224 - 1, in eight limbs of 56 bits (RFC 7748, section 4.2).
+//!
+//! Nothing here branches on a limb or uses one as an index. A product is an `Fe`, whose limbs are just above 56 bits at
+//! most. Sums and differences of two of them are a `Sum`, and a product takes those. As 2^448 is 2^224 + 1 modulo p,
+//! what a product has above 2^448 comes back at limbs 0 and 4.
+
+use std::hint::black_box;
+use std::marker::Model;
+
+use crate::bytes::Number;
+
+ghost { from Rattle.x448.specs.Limbs use Loose, Tight, limbs };
+
+const MASK: u64 = 0xff_ffff_ffff_ffff;
+const WIDE_MASK: u128 = 0xff_ffff_ffff_ffff;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Fe {
+    l0: u64,
+    l1: u64,
+    l2: u64,
+    l3: u64,
+    l4: u64,
+    l5: u64,
+    l6: u64,
+    l7: u64,
+    ghost small: { Tight l0 l1 l2 l3 l4 l5 l6 l7 },
+}
+
+impl Model for Fe {
+    ghost Value = { ℕ };
+    ghost Fe = { λ l0 l1 l2 l3 l4 l5 l6 l7. limbs l0 l1 l2 l3 l4 l5 l6 l7 % specs.p };
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Sum {
+    l0: u64,
+    l1: u64,
+    l2: u64,
+    l3: u64,
+    l4: u64,
+    l5: u64,
+    l6: u64,
+    l7: u64,
+    ghost small: { Loose l0 l1 l2 l3 l4 l5 l6 l7 },
+}
+
+impl Model for Sum {
+    ghost Value = { ℕ };
+    ghost Sum = { λ l0 l1 l2 l3 l4 l5 l6 l7. limbs l0 l1 l2 l3 l4 l5 l6 l7 % specs.p };
+}
+
+/// 0 and 1.
+pub(crate) const ZERO: Fe = Fe { l0: 0, l1: 0, l2: 0, l3: 0, l4: 0, l5: 0, l6: 0, l7: 0 };
+pub(crate) const ONE: Fe = Fe { l0: 1, l1: 0, l2: 0, l3: 0, l4: 0, l5: 0, l6: 0, l7: 0 };
+/// (156326 - 2) / 4, the constant of the ladder.
+pub(crate) const A24: Fe = Fe { l0: 39081, l1: 0, l2: 0, l3: 0, l4: 0, l5: 0, l6: 0, l7: 0 };
+
+impl Fe {
+    /// The same number, as a product takes it.
+    #[inline(always)]
+    pub(crate) fn sum(self) -> Sum
+        ensures { result ≡ self }
+    {
+        Sum { l0: self.l0, l1: self.l1, l2: self.l2, l3: self.l3, l4: self.l4, l5: self.l5, l6: self.l6, l7: self.l7 }
+    }
+}
+
+#[inline(always)]
+pub(crate) fn add(a: Fe, b: Fe) -> Sum
+    ensures { result ≡ specs.add a b }
+{
+    Sum {
+        l0: a.l0 + b.l0,
+        l1: a.l1 + b.l1,
+        l2: a.l2 + b.l2,
+        l3: a.l3 + b.l3,
+        l4: a.l4 + b.l4,
+        l5: a.l5 + b.l5,
+        l6: a.l6 + b.l6,
+        l7: a.l7 + b.l7,
+    }
+}
+
+/// The limbs of 2p are added first, so that nothing goes below 0.
+#[inline(always)]
+pub(crate) fn sub(a: Fe, b: Fe) -> Sum
+    ensures { result ≡ specs.sub a b }
+{
+    Sum {
+        l0: a.l0 + 0x1ff_ffff_ffff_fffe - b.l0,
+        l1: a.l1 + 0x1ff_ffff_ffff_fffe - b.l1,
+        l2: a.l2 + 0x1ff_ffff_ffff_fffe - b.l2,
+        l3: a.l3 + 0x1ff_ffff_ffff_fffe - b.l3,
+        l4: a.l4 + 0x1ff_ffff_ffff_fffc - b.l4,
+        l5: a.l5 + 0x1ff_ffff_ffff_fffe - b.l5,
+        l6: a.l6 + 0x1ff_ffff_ffff_fffe - b.l6,
+        l7: a.l7 + 0x1ff_ffff_ffff_fffe - b.l7,
+    }
+}
+
+/// The product of two limbs.
+#[inline(always)]
+fn wide(a: u64, b: u64) -> u128
+    requires { (a < 2 ^ 58) × (b < 2 ^ 58) }
+    ensures { (result ≡ a * b) × (result < 2 ^ 116) }
+{
+    a as u128 * b as u128
+}
+
+/// Eight sums of products, with their carries taken out. The carry out of the top counts at limbs 0 and 4.
+#[inline(always)]
+fn carry(c0: u128, c1: u128, c2: u128, c3: u128, c4: u128, c5: u128, c6: u128, c7: u128) -> Fe
+    requires {
+        (c0 < 2 ^ 121) × (c1 < 2 ^ 121) × (c2 < 2 ^ 121) × (c3 < 2 ^ 121) × (c4 < 2 ^ 121) × (c5 < 2 ^ 121)
+          × (c6 < 2 ^ 121) × (c7 < 2 ^ 121)
+    }
+    ensures { result ≡ limbs c0 c1 c2 c3 c4 c5 c6 c7 % specs.p }
+{
+    let c1 = c1 + (c0 >> 56);
+    let c2 = c2 + (c1 >> 56);
+    let c3 = c3 + (c2 >> 56);
+    let c4 = c4 + (c3 >> 56);
+    let c5 = c5 + (c4 >> 56);
+    let c6 = c6 + (c5 >> 56);
+    let c7 = c7 + (c6 >> 56);
+    let top = c7 >> 56;
+    let l0 = (c0 & WIDE_MASK) + top;
+    let l4 = (c4 & WIDE_MASK) + top;
+    Fe {
+        l0: (l0 & WIDE_MASK) as u64,
+        l1: ((c1 & WIDE_MASK) + (l0 >> 56)) as u64,
+        l2: (c2 & WIDE_MASK) as u64,
+        l3: (c3 & WIDE_MASK) as u64,
+        l4: (l4 & WIDE_MASK) as u64,
+        l5: ((c5 & WIDE_MASK) + (l4 >> 56)) as u64,
+        l6: (c6 & WIDE_MASK) as u64,
+        l7: (c7 & WIDE_MASK) as u64,
+    }
+}
+
+/// The products above 2^448 are added up first, at the limb that they come back to.
+#[inline(always)]
+pub(crate) fn mul(a: Sum, b: Sum) -> Fe
+    ensures { result ≡ specs.mul a b }
+{
+    let h0 = wide(a.l1, b.l7) + wide(a.l2, b.l6) + wide(a.l3, b.l5) + wide(a.l4, b.l4) + wide(a.l5, b.l3)
+        + wide(a.l6, b.l2) + wide(a.l7, b.l1);
+    let h1 = wide(a.l2, b.l7) + wide(a.l3, b.l6) + wide(a.l4, b.l5) + wide(a.l5, b.l4) + wide(a.l6, b.l3)
+        + wide(a.l7, b.l2);
+    let h2 = wide(a.l3, b.l7) + wide(a.l4, b.l6) + wide(a.l5, b.l5) + wide(a.l6, b.l4) + wide(a.l7, b.l3);
+    let h3 = wide(a.l4, b.l7) + wide(a.l5, b.l6) + wide(a.l6, b.l5) + wide(a.l7, b.l4);
+    let h4 = wide(a.l5, b.l7) + wide(a.l6, b.l6) + wide(a.l7, b.l5);
+    let h5 = wide(a.l6, b.l7) + wide(a.l7, b.l6);
+    let h6 = wide(a.l7, b.l7);
+    carry(
+        wide(a.l0, b.l0) + h0 + h4,
+        wide(a.l0, b.l1) + wide(a.l1, b.l0) + h1 + h5,
+        wide(a.l0, b.l2) + wide(a.l1, b.l1) + wide(a.l2, b.l0) + h2 + h6,
+        wide(a.l0, b.l3) + wide(a.l1, b.l2) + wide(a.l2, b.l1) + wide(a.l3, b.l0) + h3,
+        wide(a.l0, b.l4) + wide(a.l1, b.l3) + wide(a.l2, b.l2) + wide(a.l3, b.l1) + wide(a.l4, b.l0) + 2 * h4 + h0,
+        wide(a.l0, b.l5) + wide(a.l1, b.l4) + wide(a.l2, b.l3) + wide(a.l3, b.l2) + wide(a.l4, b.l1) + wide(a.l5, b.l0)
+            + 2 * h5 + h1,
+        wide(a.l0, b.l6) + wide(a.l1, b.l5) + wide(a.l2, b.l4) + wide(a.l3, b.l3) + wide(a.l4, b.l2) + wide(a.l5, b.l1)
+            + wide(a.l6, b.l0) + 2 * h6 + h2,
+        wide(a.l0, b.l7) + wide(a.l1, b.l6) + wide(a.l2, b.l5) + wide(a.l3, b.l4) + wide(a.l4, b.l3) + wide(a.l5, b.l2)
+            + wide(a.l6, b.l1) + wide(a.l7, b.l0) + h3,
+    )
+}
+
+#[inline(always)]
+pub(crate) fn square(a: Sum) -> Fe
+    ensures { result ≡ specs.mul a a }
+{
+    mul(a, a)
+}
+
+// ---- Choosing without a branch
+
+/// All bits of `mask` are the same.
+#[inline(always)]
+fn choose_limb(mask: u64, a: u64, b: u64) -> u64
+    requires { (mask ≡ 0) ⊎ (mask ≡ 2 ^ 64 - 1) }
+    ensures { result ≡ cond (eqb mask 0) b a }
+{
+    b ^ (mask & (a ^ b))
+}
+
+/// `a` if the bit is 1, and `b` if it is 0.
+#[inline(always)]
+pub(crate) fn choose(bit: u64, a: Fe, b: Fe) -> Fe
+    requires { bit < 2 }
+    ensures { result ≡ cond (eqb bit 1) a b }
+{
+    let mask = black_box(0u64.wrapping_sub(bit));
+    Fe {
+        l0: choose_limb(mask, a.l0, b.l0),
+        l1: choose_limb(mask, a.l1, b.l1),
+        l2: choose_limb(mask, a.l2, b.l2),
+        l3: choose_limb(mask, a.l3, b.l3),
+        l4: choose_limb(mask, a.l4, b.l4),
+        l5: choose_limb(mask, a.l5, b.l5),
+        l6: choose_limb(mask, a.l6, b.l6),
+        l7: choose_limb(mask, a.l7, b.l7),
+    }
+}
+
+// ---- Between limbs and words
+
+/// A number of seven words, modulo p.
+pub(crate) fn from_number(n: Number) -> Fe
+    ensures { result ≡ n % specs.p }
+{
+    Fe {
+        l0: n.w0 & MASK,
+        l1: (n.w0 >> 56) + ((n.w1 & 0xffff_ffff_ffff) << 8),
+        l2: (n.w1 >> 48) + ((n.w2 & 0xff_ffff_ffff) << 16),
+        l3: (n.w2 >> 40) + ((n.w3 & 0xffff_ffff) << 24),
+        l4: (n.w3 >> 32) + ((n.w4 & 0xff_ffff) << 32),
+        l5: (n.w4 >> 24) + ((n.w5 & 0xffff) << 40),
+        l6: (n.w5 >> 16) + ((n.w6 & 0xff) << 48),
+        l7: n.w6 >> 8,
+    }
+}
+
+/// The number itself, below p. The limbs may stand for p or more, but not for twice p. Adding 2^224 + 1 finds out, as
+/// that reaches 2^448 exactly if p is reached.
+pub(crate) fn number(a: Fe) -> Number
+    ensures { (result ≡ a) × (a < specs.p) }
+{
+    let carry = (a.l0 + 1) >> 56;
+    let carry = (a.l1 + carry) >> 56;
+    let carry = (a.l2 + carry) >> 56;
+    let carry = (a.l3 + carry) >> 56;
+    let carry = (a.l4 + 1 + carry) >> 56;
+    let carry = (a.l5 + carry) >> 56;
+    let carry = (a.l6 + carry) >> 56;
+    let more = (a.l7 + carry) >> 56;
+    let l0 = a.l0 + more;
+    let l1 = a.l1 + (l0 >> 56);
+    let l2 = a.l2 + (l1 >> 56);
+    let l3 = a.l3 + (l2 >> 56);
+    let l4 = a.l4 + more + (l3 >> 56);
+    let l5 = a.l5 + (l4 >> 56);
+    let l6 = a.l6 + (l5 >> 56);
+    let l7 = a.l7 + (l6 >> 56);
+    Number {
+        w0: (l0 & MASK) + ((l1 & 0xff) << 56),
+        w1: ((l1 & MASK) >> 8) + ((l2 & 0xffff) << 48),
+        w2: ((l2 & MASK) >> 16) + ((l3 & 0xff_ffff) << 40),
+        w3: ((l3 & MASK) >> 24) + ((l4 & 0xffff_ffff) << 32),
+        w4: ((l4 & MASK) >> 32) + ((l5 & 0xff_ffff_ffff) << 24),
+        w5: ((l5 & MASK) >> 40) + ((l6 & 0xffff_ffff_ffff) << 16),
+        w6: ((l6 & MASK) >> 48) + ((l7 & MASK) << 8),
+    }
+}
+
+// ---- Powers
+
+/// `a` to the power of 2^n.
+fn square_times(a: Fe, n: u32) -> Fe
+    requires { 1 ≤ n }
+    ensures { result ≡ specs.power a (2 ^ n) }
+{
+    let mut power = square(a.sum());
+    for i in 1..n {
+        power = square(power.sum());
+    }
+    power
+}
+
+#[inline(always)]
+pub(crate) fn times(a: Fe, b: Fe) -> Fe
+    ensures { result ≡ specs.mul a b }
+{
+    mul(a.sum(), b.sum())
+}
+
+/// `a` to the power of 2^222 - 1.
+fn power_222(a: Fe) -> Fe
+    ensures { result ≡ specs.power a (2 ^ 222 - 1) }
+{
+    let e2 = times(square(a.sum()), a);
+    let e3 = times(square(e2.sum()), a);
+    let e6 = times(square_times(e3, 3), e3);
+    let e12 = times(square_times(e6, 6), e6);
+    let e24 = times(square_times(e12, 12), e12);
+    let e48 = times(square_times(e24, 24), e24);
+    let e96 = times(square_times(e48, 48), e48);
+    let e192 = times(square_times(e96, 96), e96);
+    let e216 = times(square_times(e192, 24), e24);
+    times(square_times(e216, 6), e6)
+}
+
+/// `a` to the power of p - 2, which is 1 / a unless `a` is 0. In bits, p - 2 is 223 ones, a zero, 222 ones, a zero and
+/// a one.
+pub(crate) fn inverse(a: Fe) -> Fe
+    ensures { result ≡ specs.power a (specs.p - 2) }
+{
+    let e222 = power_222(a);
+    let high = square_times(times(square(e222.sum()), a), 225);
+    let low = times(square_times(e222, 2), a);
+    times(high, low)
+}

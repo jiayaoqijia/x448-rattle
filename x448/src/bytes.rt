@@ -1,0 +1,93 @@
+// Copyright 2026 The x448-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Between bytes and words, the lowest first in both (`decodeLittleEndian` of RFC 7748, section 5).
+
+use std::marker::Model;
+
+ghost { from Rattle.x448.specs use little_endian, of_little_endian };
+ghost { from Rattle.x448.specs.Limbs use words };
+
+/// A number below 2^448, in seven words.
+#[derive(Clone, Copy)]
+pub(crate) struct Number {
+    pub(crate) w0: u64,
+    pub(crate) w1: u64,
+    pub(crate) w2: u64,
+    pub(crate) w3: u64,
+    pub(crate) w4: u64,
+    pub(crate) w5: u64,
+    pub(crate) w6: u64,
+}
+
+impl Model for Number {
+    ghost Value = { ℕ };
+    ghost Number = { λ w0 w1 w2 w3 w4 w5 w6. words w0 w1 w2 w3 w4 w5 w6 };
+}
+
+/// Eight bytes as a number.
+#[inline(always)]
+fn word(bytes: &[u8], at: usize) -> u64
+    requires { at + 8 ≤ length bytes.now }
+    ensures { result ≡ of_little_endian (take 8 (drop at bytes.now)) }
+{
+    u64::from_le_bytes(*bytes[at..at + 8].as_array().unwrap())
+}
+
+#[inline(always)]
+fn load_at(bytes: &[u8], at: usize) -> Number
+    requires { at + 56 ≤ length bytes.now }
+    ensures { result ≡ of_little_endian (take 56 (drop at bytes.now)) }
+{
+    Number {
+        w0: word(bytes, at),
+        w1: word(bytes, at + 8),
+        w2: word(bytes, at + 16),
+        w3: word(bytes, at + 24),
+        w4: word(bytes, at + 32),
+        w5: word(bytes, at + 40),
+        w6: word(bytes, at + 48),
+    }
+}
+
+pub(crate) fn load(bytes: &[u8; 56]) -> Number
+    ensures { result ≡ of_little_endian bytes.now }
+{
+    load_at(bytes, 0)
+}
+
+pub(crate) fn store(n: Number) -> [u8; 56]
+    ensures { result ≡ little_endian 56 n }
+{
+    let [a0, a1, a2, a3, a4, a5, a6, a7] = n.w0.to_le_bytes();
+    let [b0, b1, b2, b3, b4, b5, b6, b7] = n.w1.to_le_bytes();
+    let [c0, c1, c2, c3, c4, c5, c6, c7] = n.w2.to_le_bytes();
+    let [d0, d1, d2, d3, d4, d5, d6, d7] = n.w3.to_le_bytes();
+    let [e0, e1, e2, e3, e4, e5, e6, e7] = n.w4.to_le_bytes();
+    let [f0, f1, f2, f3, f4, f5, f6, f7] = n.w5.to_le_bytes();
+    let [g0, g1, g2, g3, g4, g5, g6, g7] = n.w6.to_le_bytes();
+    [
+        a0, a1, a2, a3, a4, a5, a6, a7, b0, b1, b2, b3, b4, b5, b6, b7, c0, c1, c2, c3, c4, c5, c6, c7, d0, d1, d2, d3,
+        d4, d5, d6, d7, e0, e1, e2, e3, e4, e5, e6, e7, f0, f1, f2, f3, f4, f5, f6, f7, g0, g1, g2, g3, g4, g5, g6, g7,
+    ]
+}
+
+/// Whether the number is 0, 1 or p - 1: the u-coordinates of the points of low order. This branches on the number,
+/// which is a public key.
+pub(crate) fn low_order(n: Number) -> bool
+    ensures { result ≡ specs.is_low_order_number n }
+{
+    let all = 0xffff_ffff_ffff_ffff;
+    let rest = n.w1 == 0 && n.w2 == 0 && n.w3 == 0 && n.w4 == 0 && n.w5 == 0 && n.w6 == 0;
+    let top = n.w0 == all - 1 && n.w1 == all && n.w2 == all && n.w3 == all - (1 << 32) && n.w4 == all && n.w5 == all
+        && n.w6 == all;
+    (n.w0 == 0 && rest) || (n.w0 == 1 && rest) || top
+}
+
+/// Whether the number is 0: an "or" of all seven words, compared with 0 once at the end.
+pub(crate) fn is_zero(n: Number) -> bool
+    ensures { result ≡ eqb n 0 }
+{
+    let all = n.w0 | n.w1 | n.w2 | n.w3 | n.w4 | n.w5 | n.w6;
+    all == 0
+}

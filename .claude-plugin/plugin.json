@@ -1,0 +1,12 @@
+{
+  "name": "x448-rattle",
+  "version": "0.1.0",
+  "description": "Use x448-rattle, the Diffie-Hellman function X448 of RFC 7748 with proofs, for Rattle.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/x448-rattle",
+  "repository": "https://github.com/jiayaoqijia/x448-rattle"
+}

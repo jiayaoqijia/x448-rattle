@@ -1,0 +1,28 @@
+-- Copyright 2026 The x448-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the machine words of this library stand for. Only contracts of private functions mention it.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+
+-- Eight limbs of 56 bits.
+abbrev pub limbs : (l0 l1 l2 l3 l4 l5 l6 l7 : ℕ) → ℕ
+limbs l0 l1 l2 l3 l4 l5 l6 l7 =
+    l0 + l1 * 2 ^ 56 + l2 * 2 ^ 112 + l3 * 2 ^ 168 + l4 * 2 ^ 224 + l5 * 2 ^ 280 + l6 * 2 ^ 336 + l7 * 2 ^ 392
+
+-- A product leaves its limbs below this.
+abbrev pub Tight : (l0 l1 l2 l3 l4 l5 l6 l7 : ℕ) → Type 0
+Tight l0 l1 l2 l3 l4 l5 l6 l7 =
+    (l0 < 2 ^ 56 + 2 ^ 12) × (l1 < 2 ^ 56 + 2 ^ 12) × (l2 < 2 ^ 56 + 2 ^ 12) × (l3 < 2 ^ 56 + 2 ^ 12)
+    × (l4 < 2 ^ 56 + 2 ^ 12) × (l5 < 2 ^ 56 + 2 ^ 12) × (l6 < 2 ^ 56 + 2 ^ 12) × (l7 < 2 ^ 56 + 2 ^ 12)
+
+-- A sum or a difference of two of those.
+abbrev pub Loose : (l0 l1 l2 l3 l4 l5 l6 l7 : ℕ) → Type 0
+Loose l0 l1 l2 l3 l4 l5 l6 l7 =
+    (l0 < 2 ^ 58) × (l1 < 2 ^ 58) × (l2 < 2 ^ 58) × (l3 < 2 ^ 58) × (l4 < 2 ^ 58) × (l5 < 2 ^ 58) × (l6 < 2 ^ 58)
+    × (l7 < 2 ^ 58)
+
+-- Seven words of 64 bits.
+abbrev pub words : (w0 w1 w2 w3 w4 w5 w6 : ℕ) → ℕ
+words w0 w1 w2 w3 w4 w5 w6 =
+    w0 + w1 * 2 ^ 64 + w2 * 2 ^ 128 + w3 * 2 ^ 192 + w4 * 2 ^ 256 + w5 * 2 ^ 320 + w6 * 2 ^ 384

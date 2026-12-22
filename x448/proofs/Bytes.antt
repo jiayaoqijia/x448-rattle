@@ -1,0 +1,208 @@
+-- Copyright 2026 The x448-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Between bytes and words.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Bytes ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.x448.crate.needs use
+    bytes-is_zero-returns-goal, bytes-load_at-returns-goal, bytes-low_order-returns-goal, bytes-store-returns-goal, bytes-word-returns-goal
+from Rattle.x448.specs.Lemmas.Bytes use of_little_endian-append
+from Rattle.x448.specs use is_low_order_number, p
+from Rattle.x448.specs.Limbs use words
+from native.Bits use bit_or-eq-zero_iff
+from RattleGenerated.Prelude use bit_or
+from native.Bool use eqb
+from native.List use get_elem?, drop, drop-drop, drop-take, length, length-take_of_le, length-drop, replicate, take, take-add
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Logic use ◌↔◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub bytes-word-returns {𝓁} : bytes-word-returns-goal {𝓁}
+bytes-word-returns known =
+    let k = known.args.at in
+    let bytes = known.args.bytes.now in
+    let cut : drop k (take (k + 8) bytes) ≡ take (k + 8 - k) (drop k bytes) = drop-take k (k + 8) bytes in
+    let width : k + 8 - k ≡ 8 = omega in
+    grind (cut, width, known.index.ensures.value, known.as_array.ensures.value, known.unwrap.ensures.value,
+      known.from_le_bytes.ensures.value.0)
+
+-- The first eight bytes are the lowest word.
+one_word : (n : ℕ) (s : List ℕ) → 8 ≤ length s
+    → of_little_endian (take (8 + n) s)
+      ≡ of_little_endian (take 8 s) + 2 ^ 64 * of_little_endian (take n (drop 8 s))
+one_word n s there =
+    ap of_little_endian (take-add 8 n s) ∙ of_little_endian-append (take 8 s) (take n (drop 8 s))
+      ∙ ap (λ k. of_little_endian (take 8 s) + 256 ^ k * of_little_endian (take n (drop 8 s)))
+          (length-take_of_le 8 s there)
+
+-- The bytes from k: the first eight, then the rest.
+step : (bytes : List ℕ) (k n : ℕ) → k + 8 ≤ length bytes
+    → of_little_endian (take (8 + n) (drop k bytes))
+      ≡ of_little_endian (take 8 (drop k bytes)) + 2 ^ 64 * of_little_endian (take n (drop (k + 8) bytes))
+step bytes k n there =
+    one_word n (drop k bytes) (omega only (there, length-drop k bytes))
+      ∙ ap (λ s. of_little_endian (take 8 (drop k bytes)) + 2 ^ 64 * of_little_endian (take n s))
+          (drop-drop 8 k bytes)
+
+-- Seven words from `at` are the number of the 56 bytes there.
+seven_words : (at : ℕ) (bytes : List ℕ) → at + 56 ≤ length bytes
+    → words (of_little_endian (take 8 (drop at bytes))) (of_little_endian (take 8 (drop (at + 8) bytes)))
+        (of_little_endian (take 8 (drop (at + 16) bytes))) (of_little_endian (take 8 (drop (at + 24) bytes)))
+        (of_little_endian (take 8 (drop (at + 32) bytes))) (of_little_endian (take 8 (drop (at + 40) bytes)))
+        (of_little_endian (take 8 (drop (at + 48) bytes)))
+      ≡ of_little_endian (take 56 (drop at bytes))
+seven_words at bytes there =
+    let s1 = step bytes at 48 (omega only there) in
+    let s2 = step bytes (at + 8) 40 (omega only there) in
+    let s3 = step bytes (at + 16) 32 (omega only there) in
+    let s4 = step bytes (at + 24) 24 (omega only there) in
+    let s5 = step bytes (at + 32) 16 (omega only there) in
+    let s6 = step bytes (at + 40) 8 (omega only there) in
+    let e = λ (i j : ℕ) (same : i ≡ j) (n : ℕ). ap (λ x. of_little_endian (take n (drop x bytes))) same in
+    omega only (s1, s2, s3, s4, s5, s6, e (at + 8 + 8) (at + 16) omega 40, e (at + 16 + 8) (at + 24) omega 32,
+      e (at + 24 + 8) (at + 32) omega 24, e (at + 32 + 8) (at + 40) omega 16, e (at + 40 + 8) (at + 48) omega 8)
+
+pub bytes-load_at-returns {𝓁} : bytes-load_at-returns-goal {𝓁}
+bytes-load_at-returns known =
+    let at = known.args.at in
+    let bytes = known.args.bytes.now in
+    omega only (seven_words at bytes known.requires, known.word.ensures.value, known.word-2.ensures.value,
+      known.word-3.ensures.value, known.word-4.ensures.value, known.word-5.ensures.value, known.word-6.ensures.value,
+      known.word-7.ensures.value)
+
+-- ---- Words to bytes
+
+-- What `to_le_bytes` gives, element by element, is its list.
+eight : (w v0 v1 v2 v3 v4 v5 v6 v7 : ℕ) (l : List ℕ) → l ≡ little_endian 8 w
+    → get_elem? l 0 ≡ some v0
+    → get_elem? l 1 ≡ some v1
+    → get_elem? l 2 ≡ some v2
+    → get_elem? l 3 ≡ some v3
+    → get_elem? l 4 ≡ some v4
+    → get_elem? l 5 ≡ some v5
+    → get_elem? l 6 ≡ some v6
+    → get_elem? l 7 ≡ some v7
+    → v0 ∷ v1 ∷ v2 ∷ v3 ∷ v4 ∷ v5 ∷ v6 ∷ v7 ∷ [] ≡ little_endian 8 w
+eight w v0 v1 v2 v3 v4 v5 v6 v7 l is e0 e1 e2 e3 e4 e5 e6 e7 =
+    let at = λ (i v : ℕ) (e : get_elem? l i ≡ some v). subst (λ m. get_elem? m i ≡ some v) is e in
+    cc (at 0 v0 e0, at 1 v1 e1, at 2 v2 e2, at 3 v3 e3, at 4 v4 e4, at 5 v5 e5, at 6 v6 e6, at 7 v7 e7)
+
+-- The bytes of a number whose lowest word is w: first w's eight.
+peel : (n w r : ℕ) → w < 2 ^ 64
+    → little_endian (suc (suc (suc (suc (suc (suc (suc (suc n)))))))) (w + 2 ^ 64 * r)
+      ≡ little_endian 8 w ++ little_endian n r
+peel n w r small =
+    let x = w + 2 ^ 64 * r in
+    let d0 : x % 256 ≡ w % 256 = omega only small in
+    let d1 : x / 256 % 256 ≡ w / 256 % 256 = omega only small in
+    let d2 : x / 256 / 256 % 256 ≡ w / 256 / 256 % 256 = omega only small in
+    let d3 : x / 256 / 256 / 256 % 256 ≡ w / 256 / 256 / 256 % 256 = omega only small in
+    let d4 : x / 256 / 256 / 256 / 256 % 256 ≡ w / 256 / 256 / 256 / 256 % 256 = omega only small in
+    let d5 : x / 256 / 256 / 256 / 256 / 256 % 256 ≡ w / 256 / 256 / 256 / 256 / 256 % 256 = omega only small in
+    let d6 : x / 256 / 256 / 256 / 256 / 256 / 256 % 256 ≡ w / 256 / 256 / 256 / 256 / 256 / 256 % 256 = omega only small in
+    let d7 : x / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256 ≡ w / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256 = omega only small in
+    let d8 : x / 256 / 256 / 256 / 256 / 256 / 256 / 256 / 256 ≡ r = omega only small in
+    cc (d0, d1, d2, d3, d4, d5, d6, d7, d8)
+
+pub bytes-store-returns {𝓁} : bytes-store-returns-goal {𝓁}
+bytes-store-returns known =
+    let w = known.fields_of-n in
+    let small = known.ranges-fields_of-n in
+    let o0 = eight w.w0 known.element-value.value known.element-value-2.value known.element-value-3.value known.element-value-4.value known.element-value-5.value known.element-value-6.value known.element-value-7.value known.element-value-8.value known.to_le_bytes-a0.result
+        known.to_le_bytes-a0.ensures.value known.element-value.is known.element-value-2.is known.element-value-3.is known.element-value-4.is known.element-value-5.is known.element-value-6.is known.element-value-7.is known.element-value-8.is in
+    let o1 = eight w.w1 known.element-value-9.value known.element-value-10.value known.element-value-11.value known.element-value-12.value known.element-value-13.value known.element-value-14.value known.element-value-15.value known.element-value-16.value known.to_le_bytes-b0.result
+        known.to_le_bytes-b0.ensures.value known.element-value-9.is known.element-value-10.is known.element-value-11.is known.element-value-12.is known.element-value-13.is known.element-value-14.is known.element-value-15.is known.element-value-16.is in
+    let o2 = eight w.w2 known.element-value-17.value known.element-value-18.value known.element-value-19.value known.element-value-20.value known.element-value-21.value known.element-value-22.value known.element-value-23.value known.element-value-24.value known.to_le_bytes-c0.result
+        known.to_le_bytes-c0.ensures.value known.element-value-17.is known.element-value-18.is known.element-value-19.is known.element-value-20.is known.element-value-21.is known.element-value-22.is known.element-value-23.is known.element-value-24.is in
+    let o3 = eight w.w3 known.element-value-25.value known.element-value-26.value known.element-value-27.value known.element-value-28.value known.element-value-29.value known.element-value-30.value known.element-value-31.value known.element-value-32.value known.to_le_bytes-d0.result
+        known.to_le_bytes-d0.ensures.value known.element-value-25.is known.element-value-26.is known.element-value-27.is known.element-value-28.is known.element-value-29.is known.element-value-30.is known.element-value-31.is known.element-value-32.is in
+    let o4 = eight w.w4 known.element-value-33.value known.element-value-34.value known.element-value-35.value known.element-value-36.value known.element-value-37.value known.element-value-38.value known.element-value-39.value known.element-value-40.value known.to_le_bytes-e0.result
+        known.to_le_bytes-e0.ensures.value known.element-value-33.is known.element-value-34.is known.element-value-35.is known.element-value-36.is known.element-value-37.is known.element-value-38.is known.element-value-39.is known.element-value-40.is in
+    let o5 = eight w.w5 known.element-value-41.value known.element-value-42.value known.element-value-43.value known.element-value-44.value known.element-value-45.value known.element-value-46.value known.element-value-47.value known.element-value-48.value known.to_le_bytes-f0.result
+        known.to_le_bytes-f0.ensures.value known.element-value-41.is known.element-value-42.is known.element-value-43.is known.element-value-44.is known.element-value-45.is known.element-value-46.is known.element-value-47.is known.element-value-48.is in
+    let o6 = eight w.w6 known.element-value-49.value known.element-value-50.value known.element-value-51.value known.element-value-52.value known.element-value-53.value known.element-value-54.value known.element-value-55.value known.element-value-56.value known.to_le_bytes-g0.result
+        known.to_le_bytes-g0.ensures.value known.element-value-49.is known.element-value-50.is known.element-value-51.is known.element-value-52.is known.element-value-53.is known.element-value-54.is known.element-value-55.is known.element-value-56.is in
+    let s0 : little_endian 56 (w.w0 + 2 ^ 64 * w.w1 + 2 ^ 128 * w.w2 + 2 ^ 192 * w.w3 + 2 ^ 256 * w.w4 + 2 ^ 320 * w.w5 + 2 ^ 384 * w.w6) ≡ little_endian 8 w.w0 ++ little_endian 48 (w.w1 + 2 ^ 64 * w.w2 + 2 ^ 128 * w.w3 + 2 ^ 192 * w.w4 + 2 ^ 256 * w.w5 + 2 ^ 320 * w.w6) =
+        ap (little_endian 56) {x = w.w0 + 2 ^ 64 * w.w1 + 2 ^ 128 * w.w2 + 2 ^ 192 * w.w3 + 2 ^ 256 * w.w4 + 2 ^ 320 * w.w5 + 2 ^ 384 * w.w6} {y = w.w0 + 2 ^ 64 * (w.w1 + 2 ^ 64 * w.w2 + 2 ^ 128 * w.w3 + 2 ^ 192 * w.w4 + 2 ^ 256 * w.w5 + 2 ^ 320 * w.w6)} omega
+          ∙ peel 48 w.w0 (w.w1 + 2 ^ 64 * w.w2 + 2 ^ 128 * w.w3 + 2 ^ 192 * w.w4 + 2 ^ 256 * w.w5 + 2 ^ 320 * w.w6) small.n-w0 in
+    let s1 : little_endian 48 (w.w1 + 2 ^ 64 * w.w2 + 2 ^ 128 * w.w3 + 2 ^ 192 * w.w4 + 2 ^ 256 * w.w5 + 2 ^ 320 * w.w6) ≡ little_endian 8 w.w1 ++ little_endian 40 (w.w2 + 2 ^ 64 * w.w3 + 2 ^ 128 * w.w4 + 2 ^ 192 * w.w5 + 2 ^ 256 * w.w6) =
+        ap (little_endian 48) {x = w.w1 + 2 ^ 64 * w.w2 + 2 ^ 128 * w.w3 + 2 ^ 192 * w.w4 + 2 ^ 256 * w.w5 + 2 ^ 320 * w.w6} {y = w.w1 + 2 ^ 64 * (w.w2 + 2 ^ 64 * w.w3 + 2 ^ 128 * w.w4 + 2 ^ 192 * w.w5 + 2 ^ 256 * w.w6)} omega
+          ∙ peel 40 w.w1 (w.w2 + 2 ^ 64 * w.w3 + 2 ^ 128 * w.w4 + 2 ^ 192 * w.w5 + 2 ^ 256 * w.w6) small.n-w1 in
+    let s2 : little_endian 40 (w.w2 + 2 ^ 64 * w.w3 + 2 ^ 128 * w.w4 + 2 ^ 192 * w.w5 + 2 ^ 256 * w.w6) ≡ little_endian 8 w.w2 ++ little_endian 32 (w.w3 + 2 ^ 64 * w.w4 + 2 ^ 128 * w.w5 + 2 ^ 192 * w.w6) =
+        ap (little_endian 40) {x = w.w2 + 2 ^ 64 * w.w3 + 2 ^ 128 * w.w4 + 2 ^ 192 * w.w5 + 2 ^ 256 * w.w6} {y = w.w2 + 2 ^ 64 * (w.w3 + 2 ^ 64 * w.w4 + 2 ^ 128 * w.w5 + 2 ^ 192 * w.w6)} omega
+          ∙ peel 32 w.w2 (w.w3 + 2 ^ 64 * w.w4 + 2 ^ 128 * w.w5 + 2 ^ 192 * w.w6) small.n-w2 in
+    let s3 : little_endian 32 (w.w3 + 2 ^ 64 * w.w4 + 2 ^ 128 * w.w5 + 2 ^ 192 * w.w6) ≡ little_endian 8 w.w3 ++ little_endian 24 (w.w4 + 2 ^ 64 * w.w5 + 2 ^ 128 * w.w6) =
+        ap (little_endian 32) {x = w.w3 + 2 ^ 64 * w.w4 + 2 ^ 128 * w.w5 + 2 ^ 192 * w.w6} {y = w.w3 + 2 ^ 64 * (w.w4 + 2 ^ 64 * w.w5 + 2 ^ 128 * w.w6)} omega
+          ∙ peel 24 w.w3 (w.w4 + 2 ^ 64 * w.w5 + 2 ^ 128 * w.w6) small.n-w3 in
+    let s4 : little_endian 24 (w.w4 + 2 ^ 64 * w.w5 + 2 ^ 128 * w.w6) ≡ little_endian 8 w.w4 ++ little_endian 16 (w.w5 + 2 ^ 64 * w.w6) =
+        ap (little_endian 24) {x = w.w4 + 2 ^ 64 * w.w5 + 2 ^ 128 * w.w6} {y = w.w4 + 2 ^ 64 * (w.w5 + 2 ^ 64 * w.w6)} omega
+          ∙ peel 16 w.w4 (w.w5 + 2 ^ 64 * w.w6) small.n-w4 in
+    let s5 : little_endian 16 (w.w5 + 2 ^ 64 * w.w6) ≡ little_endian 8 w.w5 ++ little_endian 8 (w.w6) =
+        ap (little_endian 16) {x = w.w5 + 2 ^ 64 * w.w6} {y = w.w5 + 2 ^ 64 * (w.w6)} omega
+          ∙ peel 8 w.w5 (w.w6) small.n-w5 in
+    let number : words w.w0 w.w1 w.w2 w.w3 w.w4 w.w5 w.w6 ≡ w.w0 + 2 ^ 64 * w.w1 + 2 ^ 128 * w.w2 + 2 ^ 192 * w.w3 + 2 ^ 256 * w.w4 + 2 ^ 320 * w.w5 + 2 ^ 384 * w.w6 = omega in
+    cc (o0, o1, o2, o3, o4, o5, o6, s0, s1, s2, s3, s4, s5, w.is, number)
+
+-- ---- The points of low order
+
+-- Two numbers of a word and more are the same just when both parts are.
+split_eq : (a b x y : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → eqb (a + 2 ^ 64 * x) (b + 2 ^ 64 * y) ≡ (eqb a b && eqb x y)
+split_eq a b x y sa sb = grind only (sa, sb)
+
+-- Two numbers of seven words are the same just when each word is.
+eq7 : (w0 w1 w2 w3 w4 w5 w6 c0 c1 c2 c3 c4 c5 c6 : ℕ)
+    → w0 < 2 ^ 64 → w1 < 2 ^ 64 → w2 < 2 ^ 64 → w3 < 2 ^ 64 → w4 < 2 ^ 64 → w5 < 2 ^ 64
+    → c0 < 2 ^ 64 → c1 < 2 ^ 64 → c2 < 2 ^ 64 → c3 < 2 ^ 64 → c4 < 2 ^ 64 → c5 < 2 ^ 64
+    → eqb (words w0 w1 w2 w3 w4 w5 w6) (words c0 c1 c2 c3 c4 c5 c6) ≡ (eqb w0 c0 && (eqb w1 c1 && (eqb w2 c2 && (eqb w3 c3 && (eqb w4 c4 && (eqb w5 c5 && eqb w6 c6))))))
+eq7 w0 w1 w2 w3 w4 w5 w6 c0 c1 c2 c3 c4 c5 c6 s0 s1 s2 s3 s4 s5 t0 t1 t2 t3 t4 t5 =
+    let left : words w0 w1 w2 w3 w4 w5 w6 ≡ w0 + 2 ^ 64 * (w1 + 2 ^ 64 * (w2 + 2 ^ 64 * (w3 + 2 ^ 64 * (w4 + 2 ^ 64 * (w5 + 2 ^ 64 * (w6)))))) = omega in
+    let right : words c0 c1 c2 c3 c4 c5 c6 ≡ c0 + 2 ^ 64 * (c1 + 2 ^ 64 * (c2 + 2 ^ 64 * (c3 + 2 ^ 64 * (c4 + 2 ^ 64 * (c5 + 2 ^ 64 * (c6)))))) = omega in
+    ap₂ eqb left right
+      ∙ split_eq w0 c0 (w1 + 2 ^ 64 * (w2 + 2 ^ 64 * (w3 + 2 ^ 64 * (w4 + 2 ^ 64 * (w5 + 2 ^ 64 * (w6)))))) (c1 + 2 ^ 64 * (c2 + 2 ^ 64 * (c3 + 2 ^ 64 * (c4 + 2 ^ 64 * (c5 + 2 ^ 64 * (c6)))))) s0 t0
+      ∙ ap (λ z. eqb w0 c0 && z) (split_eq w1 c1 (w2 + 2 ^ 64 * (w3 + 2 ^ 64 * (w4 + 2 ^ 64 * (w5 + 2 ^ 64 * (w6))))) (c2 + 2 ^ 64 * (c3 + 2 ^ 64 * (c4 + 2 ^ 64 * (c5 + 2 ^ 64 * (c6))))) s1 t1
+      ∙ ap (λ z. eqb w1 c1 && z) (split_eq w2 c2 (w3 + 2 ^ 64 * (w4 + 2 ^ 64 * (w5 + 2 ^ 64 * (w6)))) (c3 + 2 ^ 64 * (c4 + 2 ^ 64 * (c5 + 2 ^ 64 * (c6)))) s2 t2
+      ∙ ap (λ z. eqb w2 c2 && z) (split_eq w3 c3 (w4 + 2 ^ 64 * (w5 + 2 ^ 64 * (w6))) (c4 + 2 ^ 64 * (c5 + 2 ^ 64 * (c6))) s3 t3
+      ∙ ap (λ z. eqb w3 c3 && z) (split_eq w4 c4 (w5 + 2 ^ 64 * (w6)) (c5 + 2 ^ 64 * (c6)) s4 t4
+      ∙ ap (λ z. eqb w4 c4 && z) (split_eq w5 c5 w6 c6 s5 t5)))))
+
+pub bytes-low_order-returns {𝓁} : bytes-low_order-returns-goal {𝓁}
+bytes-low_order-returns known =
+    let w = known.fields_of-n in
+    let s = known.ranges-fields_of-n in
+    let zero = eq7 w.w0 w.w1 w.w2 w.w3 w.w4 w.w5 w.w6 0 0 0 0 0 0 0 s.n-w0 s.n-w1 s.n-w2 s.n-w3 s.n-w4 s.n-w5
+        omega omega omega omega omega omega in
+    let one = eq7 w.w0 w.w1 w.w2 w.w3 w.w4 w.w5 w.w6 1 0 0 0 0 0 0 s.n-w0 s.n-w1 s.n-w2 s.n-w3 s.n-w4 s.n-w5
+        omega omega omega omega omega omega in
+    let top = eq7 w.w0 w.w1 w.w2 w.w3 w.w4 w.w5 w.w6 (2 ^ 64 - 2) (2 ^ 64 - 1) (2 ^ 64 - 1) (2 ^ 64 - 2 ^ 32 - 1)
+        (2 ^ 64 - 1) (2 ^ 64 - 1) (2 ^ 64 - 1) s.n-w0 s.n-w1 s.n-w2 s.n-w3 s.n-w4 s.n-w5 omega omega omega omega omega
+        omega in
+    let z : eqb known.args.n 0 ≡ (eqb w.w0 0 && (eqb w.w1 0 && (eqb w.w2 0 && (eqb w.w3 0 && (eqb w.w4 0 && (eqb w.w5 0 && eqb w.w6 0)))))) = ap (λ m. eqb m 0) w.is ∙ zero in
+    let o : eqb known.args.n 1 ≡ (eqb w.w0 1 && (eqb w.w1 0 && (eqb w.w2 0 && (eqb w.w3 0 && (eqb w.w4 0 && (eqb w.w5 0 && eqb w.w6 0)))))) = ap (λ m. eqb m 1) w.is ∙ one in
+    let t = ap (λ m. eqb m (p - 1)) w.is ∙ top in
+    unfold is_low_order_number in grind_qf (z, o, t)
+
+pub or-eqb : (a b : ℕ) → eqb (bit_or a b) 0 ≡ (eqb a 0 && eqb b 0)
+or-eqb a b = let i = bit_or-eq-zero_iff a b in grind (i.0, i.1)
+
+pub bytes-is_zero-returns {𝓁} : bytes-is_zero-returns-goal {𝓁}
+bytes-is_zero-returns known =
+    let w = known.fields_of-n in
+    let s = known.ranges-fields_of-n in
+    let zero = eq7 w.w0 w.w1 w.w2 w.w3 w.w4 w.w5 w.w6 0 0 0 0 0 0 0 s.n-w0 s.n-w1 s.n-w2 s.n-w3 s.n-w4 s.n-w5
+        omega omega omega omega omega omega in
+    let z : eqb known.args.n 0 ≡ (eqb w.w0 0 && (eqb w.w1 0 && (eqb w.w2 0 && (eqb w.w3 0 && (eqb w.w4 0 && (eqb w.w5 0 && eqb w.w6 0)))))) = ap (λ m. eqb m 0) w.is ∙ zero in
+    let o1 = or-eqb w.w0 w.w1 in
+    let o2 = or-eqb (bit_or w.w0 w.w1) w.w2 in
+    let o3 = or-eqb (bit_or (bit_or w.w0 w.w1) w.w2) w.w3 in
+    let o4 = or-eqb (bit_or (bit_or (bit_or w.w0 w.w1) w.w2) w.w3) w.w4 in
+    let o5 = or-eqb (bit_or (bit_or (bit_or (bit_or w.w0 w.w1) w.w2) w.w3) w.w4) w.w5 in
+    let o6 = or-eqb (bit_or (bit_or (bit_or (bit_or (bit_or w.w0 w.w1) w.w2) w.w3) w.w4) w.w5) w.w6 in
+    grind_qf (z, o1, o2, o3, o4, o5, o6, known.all.is)

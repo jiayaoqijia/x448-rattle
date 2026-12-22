@@ -1,0 +1,13 @@
+-- Copyright 2026 The x448-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Bytes
+pub mod Field
+pub mod Keys
+pub mod Ladder
+pub mod Powers
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

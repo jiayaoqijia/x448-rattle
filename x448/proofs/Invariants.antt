@@ -1,0 +1,23 @@
+-- Copyright 2026 The x448-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌^◌
+from Rattle.x448.crate.given use field-square_times-given, ladder-ladder-given
+from Rattle.x448.specs use passes, power
+from std.Path use ◌≡◌
+
+abbrev pub field-square_times {𝓁} : field-square_times-given {𝓁, _}
+field-square_times = record {
+  loop-i = λ now. now.power ≡ power now.args.a (2 ^ now.i);
+}
+
+-- The variables are the RFC's after n passes.
+abbrev pub ladder-ladder {𝓁} : ladder-ladder-given {𝓁, _}
+ladder-ladder = record {
+  loop-n = λ now. now.s ≡ passes now.args.k now.args.x_1 now.n;
+}

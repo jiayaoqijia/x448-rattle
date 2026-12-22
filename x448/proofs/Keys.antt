@@ -1,0 +1,37 @@
+-- Copyright 2026 The x448-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The functions on keys.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Keys ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌
+from Rattle.x448.crate.needs use keys-clamp-returns-goal, keys-impl-From-Secret-for-PublicKey-from-returns-goal,
+    keys-is_low_order-returns-goal
+from Rattle.x448.crate.proofs.Ladder use got
+from Rattle.x448.specs use clamped, decode_u_coordinate, is_low_order, is_low_order_number, p, public_key
+from native.List use get_or, replicate, set
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub keys-clamp-returns {𝓁} : keys-clamp-returns-goal {𝓁}
+unfolding clamped
+keys-clamp-returns known =
+    let k = known.args.bytes in
+    let a = known.element-bytes.value in
+    let b = known.element-bytes-2.value in
+    let first = set k 0 (bit_and a 252) in
+    let is_a : get_or k 0 0 ≡ a = got k 0 a known.element-bytes.is in
+    let is_b : get_or first 55 0 ≡ b = got first 55 b known.element-bytes-2.is in
+    sym (rw (is_a, is_b) refl)
+
+pub keys-impl-From-Secret-for-PublicKey-from-returns {𝓁} : keys-impl-From-Secret-for-PublicKey-from-returns-goal {𝓁}
+unfolding replicate
+keys-impl-From-Secret-for-PublicKey-from-returns known =
+    known.x448.ensures.value ∙ sym (ap public_key known.fields_of-secret.is)
+
+pub keys-is_low_order-returns {𝓁} : keys-is_low_order-returns-goal {𝓁}
+unfolding is_low_order decode_u_coordinate
+keys-is_low_order-returns known =
+    let n = known.number.ensures.value.0 ∙ known.from_number.ensures.value ∙ ap (λ m. m % p) known.load.ensures.value in
+    known.low_order.ensures.value ∙ ap is_low_order_number n

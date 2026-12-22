@@ -1,0 +1,26 @@
+// Copyright 2026 The x448-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! X448, the Diffie-Hellman function of RFC 7748 on Curve448, with the interface of the Rust crate `x448`.
+//!
+//! `specs/Lib.antt` writes down the RFC's procedure: decoding, the Montgomery ladder, encoding. The contracts say that
+//! each function here gives exactly that.
+//!
+//! No branch and no memory address depends on a secret, but no proof covers how long anything takes, and nothing is
+//! wiped from memory.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod bytes;
+mod field;
+mod keys;
+mod ladder;
+
+pub use keys::{PublicKey, Secret, SharedSecret, x448_checked as x448, x448_unchecked};
+
+/// The u-coordinate of the base point, which is 5.
+pub const X448_BASEPOINT_BYTES: [u8; 56] = [
+    5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];

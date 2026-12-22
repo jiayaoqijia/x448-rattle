@@ -1,0 +1,298 @@
+-- Copyright 2026 The x448-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The field's operations on eight limbs.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Field ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.x448.crate.needs use
+    field-add-returns-goal, field-carry-returns-goal, field-choose_limb-returns-goal, field-from_number-returns-goal,
+    field-mul-returns-goal, field-number-returns-goal, field-sub-returns-goal
+from Rattle.x448.specs use add, mul, p, sub
+from Rattle.x448.specs.Limbs use Tight, limbs, words
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_and_comm, bit_xor-lt-two-pow, bit_xor-zero, bit_xor_cancel_left, bit_xor_comm,
+    zero-bit_and
+from native.Bool use eqb
+from native.Nat use add-mod, add-mul-mod_self_left, mod-eq_of_lt, mul-mod
+from std.Bool use cond
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- Two numbers that differ by multiples of m.
+pub congruent : (m a b k l : ℕ) → a + m * k ≡ b + m * l → a % m ≡ b % m
+congruent m a b k l same =
+    sym (add-mul-mod_self_left a m k) ∙ ap (λ x. x % m) same ∙ add-mul-mod_self_left b m l
+
+masked : (n : ℕ) → bit_and n 72057594037927935 ≡ n % 2 ^ 56
+masked n = bit_and-two-pow-sub-one 56 n
+
+-- ---- Sums
+
+added : (a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 : ℕ)
+    → limbs (a0 + b0) (a1 + b1) (a2 + b2) (a3 + b3) (a4 + b4) (a5 + b5) (a6 + b6) (a7 + b7) % p
+      ≡ (limbs a0 a1 a2 a3 a4 a5 a6 a7 % p + limbs b0 b1 b2 b3 b4 b5 b6 b7 % p) % p
+added a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 =
+    let same : limbs (a0 + b0) (a1 + b1) (a2 + b2) (a3 + b3) (a4 + b4) (a5 + b5) (a6 + b6) (a7 + b7)
+        ≡ limbs a0 a1 a2 a3 a4 a5 a6 a7 + limbs b0 b1 b2 b3 b4 b5 b6 b7 = omega in
+    ap (λ x. x % p) same ∙ add-mod (limbs a0 a1 a2 a3 a4 a5 a6 a7) (limbs b0 b1 b2 b3 b4 b5 b6 b7) p
+
+pub field-add-returns {𝓁} : field-add-returns-goal {𝓁}
+unfolding add
+field-add-returns known =
+    let a = known.fields_of-a in
+    let b = known.fields_of-b in
+    added a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.l6 a.l7 b.l0 b.l1 b.l2 b.l3 b.l4 b.l5 b.l6 b.l7
+      ∙ ap (λ x. (x + limbs b.l0 b.l1 b.l2 b.l3 b.l4 b.l5 b.l6 b.l7 % p) % p) (sym a.is)
+      ∙ ap (λ x. (known.args.a + x) % p) (sym b.is)
+
+-- ---- Products
+
+-- Taking out carries changes the number by a multiple of p: what is carried out of the top counts at limbs 0 and 4,
+-- as 2 ^ 448 is 2 ^ 224 + 1 modulo p.
+carried : (c0 c1 c2 c3 c4 c5 c6 c7 e1 e2 e3 e4 e5 e6 e7 l0 l4 : ℕ)
+    → e1 ≡ c1 + c0 / 2 ^ 56 → e2 ≡ c2 + e1 / 2 ^ 56 → e3 ≡ c3 + e2 / 2 ^ 56 → e4 ≡ c4 + e3 / 2 ^ 56
+    → e5 ≡ c5 + e4 / 2 ^ 56 → e6 ≡ c6 + e5 / 2 ^ 56 → e7 ≡ c7 + e6 / 2 ^ 56
+    → l0 ≡ c0 % 2 ^ 56 + e7 / 2 ^ 56 → l4 ≡ e4 % 2 ^ 56 + e7 / 2 ^ 56
+    → limbs (l0 % 2 ^ 56) (e1 % 2 ^ 56 + l0 / 2 ^ 56) (e2 % 2 ^ 56) (e3 % 2 ^ 56) (l4 % 2 ^ 56)
+        (e5 % 2 ^ 56 + l4 / 2 ^ 56) (e6 % 2 ^ 56) (e7 % 2 ^ 56) % p
+      ≡ limbs c0 c1 c2 c3 c4 c5 c6 c7 % p
+carried c0 c1 c2 c3 c4 c5 c6 c7 e1 e2 e3 e4 e5 e6 e7 l0 l4 is1 is2 is3 is4 is5 is6 is7 isl0 isl4 =
+    congruent p _ _ (e7 / 2 ^ 56) 0 (omega only (is1, is2, is3, is4, is5, is6, is7, isl0, isl4))
+
+pub field-carry-returns {𝓁} : field-carry-returns-goal {𝓁}
+field-carry-returns known =
+    let c = known.args in
+    let e1 = known.c1.result in
+    let e2 = known.c2.result in
+    let e3 = known.c3.result in
+    let e4 = known.c4.result in
+    let e5 = known.c5.result in
+    let e6 = known.c6.result in
+    let e7 = known.c7.result in
+    let l0 = known.l0.result in
+    let l4 = known.l4.result in
+    let low0 : l0 ≡ c.c0 % 2 ^ 56 + e7 / 2 ^ 56 = omega only (known.l0.is, known.top.is, masked c.c0) in
+    let low4 : l4 ≡ e4 % 2 ^ 56 + e7 / 2 ^ 56 = omega only (known.l4.is, known.top.is, masked e4) in
+    let same : limbs (bit_and l0 72057594037927935) (bit_and e1 72057594037927935 + l0 / 2 ^ 56) (bit_and e2 72057594037927935) (bit_and e3 72057594037927935) (bit_and l4 72057594037927935)
+          (bit_and e5 72057594037927935 + l4 / 2 ^ 56) (bit_and e6 72057594037927935) (bit_and e7 72057594037927935)
+        ≡ limbs (l0 % 2 ^ 56) (e1 % 2 ^ 56 + l0 / 2 ^ 56) (e2 % 2 ^ 56) (e3 % 2 ^ 56) (l4 % 2 ^ 56)
+          (e5 % 2 ^ 56 + l4 / 2 ^ 56) (e6 % 2 ^ 56) (e7 % 2 ^ 56) =
+        omega only (masked l0, masked e1, masked e2, masked e3, masked l4, masked e5, masked e6, masked e7) in
+    ap (λ x. x % p) same
+      ∙ carried c.c0 c.c1 c.c2 c.c3 c.c4 c.c5 c.c6 c.c7 e1 e2 e3 e4 e5 e6 e7 l0 l4 known.c1.is known.c2.is known.c3.is
+          known.c4.is known.c5.is known.c6.is known.c7.is low0 low4
+
+-- The part of a product above 2 ^ 448, as it comes back.
+above : (a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 : ℕ) → ℕ
+above a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 =
+    (a1 * b7 + a2 * b6 + a3 * b5 + a4 * b4 + a5 * b3 + a6 * b2 + a7 * b1) * 2 ^ 0 + (a2 * b7 + a3 * b6 + a4 * b5 + a5
+        * b4 + a6 * b3 + a7 * b2) * 2 ^ 56 + (a3 * b7 + a4 * b6 + a5 * b5 + a6 * b4 + a7 * b3) * 2 ^ 112 + (a4 * b7 +
+        a5 * b6 + a6 * b5 + a7 * b4) * 2 ^ 168 + (a5 * b7 + a6 * b6 + a7 * b5) * 2 ^ 224 + (a6 * b7 + a7 * b6) * 2 ^
+        280 + (a7 * b7) * 2 ^ 336 + (a5 * b7 + a6 * b6 + a7 * b5) * 2 ^ 0 + (a6 * b7 + a7 * b6) * 2 ^ 56 + (a7 * b7)
+        * 2 ^ 112
+
+multiplied : (a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 : ℕ)
+    → limbs
+          (a0 * b0 + (a1 * b7 + a2 * b6 + a3 * b5 + a4 * b4 + a5 * b3 + a6 * b2 + a7 * b1) + (a5 * b7 + a6 * b6 + a7
+              * b5))
+          (a0 * b1 + a1 * b0 + (a2 * b7 + a3 * b6 + a4 * b5 + a5 * b4 + a6 * b3 + a7 * b2) + (a6 * b7 + a7 * b6))
+          (a0 * b2 + a1 * b1 + a2 * b0 + (a3 * b7 + a4 * b6 + a5 * b5 + a6 * b4 + a7 * b3) + (a7 * b7))
+          (a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + (a4 * b7 + a5 * b6 + a6 * b5 + a7 * b4))
+          (a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0 + 2 * (a5 * b7 + a6 * b6 + a7 * b5) + (a1 * b7 + a2 * b6 +
+              a3 * b5 + a4 * b4 + a5 * b3 + a6 * b2 + a7 * b1))
+          (a0 * b5 + a1 * b4 + a2 * b3 + a3 * b2 + a4 * b1 + a5 * b0 + 2 * (a6 * b7 + a7 * b6) + (a2 * b7 + a3 * b6 +
+              a4 * b5 + a5 * b4 + a6 * b3 + a7 * b2))
+          (a0 * b6 + a1 * b5 + a2 * b4 + a3 * b3 + a4 * b2 + a5 * b1 + a6 * b0 + 2 * (a7 * b7) + (a3 * b7 + a4 * b6 +
+              a5 * b5 + a6 * b4 + a7 * b3))
+          (a0 * b7 + a1 * b6 + a2 * b5 + a3 * b4 + a4 * b3 + a5 * b2 + a6 * b1 + a7 * b0 + (a4 * b7 + a5 * b6 + a6 *
+              b5 + a7 * b4))
+        + p * above a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7
+      ≡ limbs a0 a1 a2 a3 a4 a5 a6 a7 * limbs b0 b1 b2 b3 b4 b5 b6 b7
+unfolding above
+multiplied a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 = omega
+
+product : (n a b k : ℕ) → n + p * k ≡ a * b → n % p ≡ a % p * (b % p) % p
+product n a b k same = sym (add-mul-mod_self_left n p k) ∙ ap (λ x. x % p) same ∙ mul-mod a b p
+
+pub field-mul-returns {𝓁} : field-mul-returns-goal {𝓁}
+unfolding mul
+field-mul-returns known =
+    let a = known.fields_of-a in
+    let b = known.fields_of-b in
+    let same : limbs
+          (known.wide-28.result + known.h0.result + known.h4.result)
+          (known.wide-29.result + known.wide-30.result + known.h1.result + known.h5.result)
+          (known.wide-31.result + known.wide-32.result + known.wide-33.result + known.h2.result +
+              known.wide-h6.result)
+          (known.wide-34.result + known.wide-35.result + known.wide-36.result + known.wide-37.result +
+              known.h3.result)
+          (known.wide-38.result + known.wide-39.result + known.wide-40.result + known.wide-41.result +
+              known.wide-42.result + 2 * known.h4.result + known.h0.result)
+          (known.wide-43.result + known.wide-44.result + known.wide-45.result + known.wide-46.result +
+              known.wide-47.result + known.wide-48.result + 2 * known.h5.result + known.h1.result)
+          (known.wide-49.result + known.wide-50.result + known.wide-51.result + known.wide-52.result +
+              known.wide-53.result + known.wide-54.result + known.wide-55.result + 2 * known.wide-h6.result +
+              known.h2.result)
+          (known.wide-56.result + known.wide-57.result + known.wide-58.result + known.wide-59.result +
+              known.wide-60.result + known.wide-61.result + known.wide-62.result + known.wide-63.result +
+              known.h3.result)
+          + p * above a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.l6 a.l7 b.l0 b.l1 b.l2 b.l3 b.l4 b.l5 b.l6 b.l7
+        ≡ limbs a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.l6 a.l7 * limbs b.l0 b.l1 b.l2 b.l3 b.l4 b.l5 b.l6 b.l7 =
+        let all = multiplied a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.l6 a.l7 b.l0 b.l1 b.l2 b.l3 b.l4 b.l5 b.l6 b.l7 in
+        omega only (all,
+          known.wide.ensures.value.0, known.wide-2.ensures.value.0, known.wide-3.ensures.value.0,
+              known.wide-4.ensures.value.0, known.wide-5.ensures.value.0, known.wide-6.ensures.value.0,
+              known.wide-7.ensures.value.0, known.wide-8.ensures.value.0, known.wide-9.ensures.value.0,
+              known.wide-10.ensures.value.0, known.wide-11.ensures.value.0, known.wide-12.ensures.value.0,
+              known.wide-13.ensures.value.0, known.wide-14.ensures.value.0, known.wide-15.ensures.value.0,
+              known.wide-16.ensures.value.0, known.wide-17.ensures.value.0, known.wide-18.ensures.value.0,
+              known.wide-19.ensures.value.0, known.wide-20.ensures.value.0, known.wide-21.ensures.value.0,
+              known.wide-22.ensures.value.0, known.wide-23.ensures.value.0, known.wide-24.ensures.value.0,
+              known.wide-25.ensures.value.0, known.wide-26.ensures.value.0, known.wide-27.ensures.value.0,
+              known.wide-h6.ensures.value.0, known.wide-28.ensures.value.0, known.wide-29.ensures.value.0,
+              known.wide-30.ensures.value.0, known.wide-31.ensures.value.0, known.wide-32.ensures.value.0,
+              known.wide-33.ensures.value.0, known.wide-34.ensures.value.0, known.wide-35.ensures.value.0,
+              known.wide-36.ensures.value.0, known.wide-37.ensures.value.0, known.wide-38.ensures.value.0,
+              known.wide-39.ensures.value.0, known.wide-40.ensures.value.0, known.wide-41.ensures.value.0,
+              known.wide-42.ensures.value.0, known.wide-43.ensures.value.0, known.wide-44.ensures.value.0,
+              known.wide-45.ensures.value.0, known.wide-46.ensures.value.0, known.wide-47.ensures.value.0,
+              known.wide-48.ensures.value.0, known.wide-49.ensures.value.0, known.wide-50.ensures.value.0,
+              known.wide-51.ensures.value.0, known.wide-52.ensures.value.0, known.wide-53.ensures.value.0,
+              known.wide-54.ensures.value.0, known.wide-55.ensures.value.0, known.wide-56.ensures.value.0,
+              known.wide-57.ensures.value.0, known.wide-58.ensures.value.0, known.wide-59.ensures.value.0,
+              known.wide-60.ensures.value.0, known.wide-61.ensures.value.0, known.wide-62.ensures.value.0,
+              known.wide-63.ensures.value.0, known.h0.is, known.h1.is, known.h2.is, known.h3.is, known.h4.is,
+              known.h5.is) in
+    known.carry.ensures.value
+      ∙ product _ (limbs a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.l6 a.l7) (limbs b.l0 b.l1 b.l2 b.l3 b.l4 b.l5 b.l6 b.l7) (above a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.l6 a.l7 b.l0 b.l1 b.l2 b.l3 b.l4 b.l5 b.l6 b.l7) same
+      ∙ ap (λ x. x * (limbs b.l0 b.l1 b.l2 b.l3 b.l4 b.l5 b.l6 b.l7 % p) % p) (sym a.is)
+      ∙ ap (λ x. known.args.a * x % p) (sym b.is)
+
+-- ---- Differences
+
+difference : (r a b k : ℕ) → r + b ≡ a + p * k → r % p ≡ (a % p + (p - b % p % p)) % p
+difference r a b k same = congruent p r (a % p + (p - b % p % p)) (b / p + 1) (a / p + k) (omega only same)
+
+-- The limbs of 2p are large enough that nothing goes below 0.
+subtracted : (a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 : ℕ)
+    → b0 ≤ 144115188075855870 → b1 ≤ 144115188075855870 → b2 ≤ 144115188075855870 → b3 ≤ 144115188075855870 → b4 ≤ 144115188075855868 → b5 ≤ 144115188075855870 → b6 ≤ 144115188075855870 → b7 ≤ 144115188075855870
+    → limbs (a0 + 144115188075855870 - b0) (a1 + 144115188075855870 - b1) (a2 + 144115188075855870 - b2) (a3 + 144115188075855870 - b3) (a4 + 144115188075855868 - b4) (a5 + 144115188075855870 - b5) (a6 + 144115188075855870 - b6) (a7 + 144115188075855870 - b7)
+        + limbs b0 b1 b2 b3 b4 b5 b6 b7
+      ≡ limbs a0 a1 a2 a3 a4 a5 a6 a7 + p * 2
+subtracted a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 s0 s1 s2 s3 s4 s5 s6 s7 =
+    omega only (s0, s1, s2, s3, s4, s5, s6, s7)
+
+pub field-sub-returns {𝓁} : field-sub-returns-goal {𝓁}
+unfolding sub
+field-sub-returns known =
+    let a = known.fields_of-a in
+    let b = known.fields_of-b in
+    let small = known.invariant_of-b.small in
+    difference _ (limbs a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.l6 a.l7) (limbs b.l0 b.l1 b.l2 b.l3 b.l4 b.l5 b.l6 b.l7) 2
+        (subtracted a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.l6 a.l7 b.l0 b.l1 b.l2 b.l3 b.l4 b.l5 b.l6 b.l7
+          (omega only small.0) (omega only small.1) (omega only small.2) (omega only small.3) (omega only small.4) (omega only small.5) (omega only small.6) (omega only small.7))
+      ∙ ap (λ x. (x + (p - limbs b.l0 b.l1 b.l2 b.l3 b.l4 b.l5 b.l6 b.l7 % p % p)) % p) (sym a.is)
+      ∙ ap (λ x. (known.args.a + (p - x % p)) % p) (sym b.is)
+
+-- ---- Choosing
+
+pub field-choose_limb-returns {𝓁} : field-choose_limb-returns-goal {𝓁}
+field-choose_limb-returns known =
+    let a = known.args.a in
+    let b = known.args.b in
+    let m = known.args.mask in
+    let both = bit_xor-lt-two-pow 64 a b known.ranges.a known.ranges.b in
+    elim known.requires [
+      | inl none ↦
+          ap (λ m. bit_xor b (bit_and m (bit_xor a b))) none ∙ ap (bit_xor b) (zero-bit_and (bit_xor a b))
+            ∙ bit_xor-zero b ∙ ap (λ m. cond (eqb m 0) b a) (sym none)
+      | inr all ↦
+          ap (λ m. bit_xor b (bit_and m (bit_xor a b))) all
+            ∙ ap (bit_xor b) (bit_and_comm (2 ^ 64 - 1) (bit_xor a b) ∙ bit_and-two-pow-sub-one 64 (bit_xor a b)
+                ∙ mod-eq_of_lt both ∙ bit_xor_comm a b)
+            ∙ bit_xor_cancel_left b a ∙ ap (λ m. cond (eqb m 0) b a) (sym all)
+    ]
+
+-- ---- Words
+
+-- Seven words are eight limbs of 56 bits.
+cut : (w0 w1 w2 w3 w4 w5 w6 : ℕ) → w0 < 2 ^ 64 → w1 < 2 ^ 64 → w2 < 2 ^ 64 → w3 < 2 ^ 64 → w4 < 2 ^ 64
+    → w5 < 2 ^ 64 → w6 < 2 ^ 64
+    → limbs (bit_and w0 72057594037927935) (w0 / 2 ^ 56 + bit_and w1 281474976710655 * 2 ^ 8 % 2 ^ 64)
+          (w1 / 2 ^ 48 + bit_and w2 1099511627775 * 2 ^ 16 % 2 ^ 64)
+          (w2 / 2 ^ 40 + bit_and w3 4294967295 * 2 ^ 24 % 2 ^ 64)
+          (w3 / 2 ^ 32 + bit_and w4 16777215 * 2 ^ 32 % 2 ^ 64)
+          (w4 / 2 ^ 24 + bit_and w5 65535 * 2 ^ 40 % 2 ^ 64)
+          (w5 / 2 ^ 16 + bit_and w6 255 * 2 ^ 48 % 2 ^ 64)
+          (w6 / 2 ^ 8)
+      ≡ words w0 w1 w2 w3 w4 w5 w6
+cut w0 w1 w2 w3 w4 w5 w6 s0 s1 s2 s3 s4 s5 s6 =
+    omega only (s0, s1, s2, s3, s4, s5, s6, masked w0, bit_and-two-pow-sub-one 48 w1, bit_and-two-pow-sub-one 40 w2,
+      bit_and-two-pow-sub-one 32 w3, bit_and-two-pow-sub-one 24 w4, bit_and-two-pow-sub-one 16 w5,
+      bit_and-two-pow-sub-one 8 w6)
+
+pub field-from_number-returns {𝓁} : field-from_number-returns-goal {𝓁}
+field-from_number-returns known =
+    let w = known.fields_of-n in
+    let small = known.ranges-fields_of-n in
+    ap (λ x. x % p)
+        (cut w.w0 w.w1 w.w2 w.w3 w.w4 w.w5 w.w6 small.n-w0 small.n-w1 small.n-w2 small.n-w3 small.n-w4 small.n-w5
+          small.n-w6)
+      ∙ ap (λ x. x % p) (sym w.is)
+
+-- The carries find out whether p fits, and then it is taken away: adding 2 ^ 224 + 1 is taking p away modulo 2 ^ 448.
+taken : (l0 l1 l2 l3 l4 l5 l6 l7 c0 c1 c2 c3 c4 c5 c6 m n0 n1 n2 n3 n4 n5 n6 n7 : ℕ)
+    → Tight l0 l1 l2 l3 l4 l5 l6 l7
+    → c0 ≡ (l0 + 1) / 2 ^ 56 → c1 ≡ (l1 + c0) / 2 ^ 56 → c2 ≡ (l2 + c1) / 2 ^ 56 → c3 ≡ (l3 + c2) / 2 ^ 56
+    → c4 ≡ (l4 + 1 + c3) / 2 ^ 56 → c5 ≡ (l5 + c4) / 2 ^ 56 → c6 ≡ (l6 + c5) / 2 ^ 56 → m ≡ (l7 + c6) / 2 ^ 56
+    → n0 ≡ l0 + m → n1 ≡ l1 + n0 / 2 ^ 56 → n2 ≡ l2 + n1 / 2 ^ 56 → n3 ≡ l3 + n2 / 2 ^ 56
+    → n4 ≡ l4 + m + n3 / 2 ^ 56 → n5 ≡ l5 + n4 / 2 ^ 56 → n6 ≡ l6 + n5 / 2 ^ 56 → n7 ≡ l7 + n6 / 2 ^ 56
+    → (limbs (n0 % 2 ^ 56) (n1 % 2 ^ 56) (n2 % 2 ^ 56) (n3 % 2 ^ 56)
+         (n4 % 2 ^ 56) (n5 % 2 ^ 56) (n6 % 2 ^ 56) (n7 % 2 ^ 56) < p)
+      × (limbs (n0 % 2 ^ 56) (n1 % 2 ^ 56) (n2 % 2 ^ 56) (n3 % 2 ^ 56)
+           (n4 % 2 ^ 56) (n5 % 2 ^ 56) (n6 % 2 ^ 56) (n7 % 2 ^ 56) + p * m
+         ≡ limbs l0 l1 l2 l3 l4 l5 l6 l7 + p * 0)
+taken l0 l1 l2 l3 l4 l5 l6 l7 c0 c1 c2 c3 c4 c5 c6 m n0 n1 n2 n3 n4 n5 n6 n7 small e0 e1 e2 e3 e4 e5 e6 e7 f0 f1 f2 f3 f4 f5 f6 f7 =
+    let one : (m ≡ 0) ⊎ (m ≡ 1) = omega only (small, e0, e1, e2, e3, e4, e5, e6, e7) in
+    elim one [
+      | inl none ↦ omega only (none, small, e0, e1, e2, e3, e4, e5, e6, e7, f0, f1, f2, f3, f4, f5, f6, f7)
+      | inr once ↦ omega only (once, small, e0, e1, e2, e3, e4, e5, e6, e7, f0, f1, f2, f3, f4, f5, f6, f7)
+    ]
+
+packed : (l0 l1 l2 l3 l4 l5 l6 l7 : ℕ)
+    → words (bit_and l0 72057594037927935 + bit_and l1 255 * 2 ^ 56 % 2 ^ 64)
+        (bit_and l1 72057594037927935 / 2 ^ 8 + bit_and l2 65535 * 2 ^ 48 % 2 ^ 64)
+        (bit_and l2 72057594037927935 / 2 ^ 16 + bit_and l3 16777215 * 2 ^ 40 % 2 ^ 64)
+        (bit_and l3 72057594037927935 / 2 ^ 24 + bit_and l4 4294967295 * 2 ^ 32 % 2 ^ 64)
+        (bit_and l4 72057594037927935 / 2 ^ 32 + bit_and l5 1099511627775 * 2 ^ 24 % 2 ^ 64)
+        (bit_and l5 72057594037927935 / 2 ^ 40 + bit_and l6 281474976710655 * 2 ^ 16 % 2 ^ 64)
+        (bit_and l6 72057594037927935 / 2 ^ 48 + bit_and l7 72057594037927935 * 2 ^ 8 % 2 ^ 64)
+      ≡ limbs (l0 % 2 ^ 56) (l1 % 2 ^ 56) (l2 % 2 ^ 56) (l3 % 2 ^ 56) (l4 % 2 ^ 56) (l5 % 2 ^ 56) (l6 % 2 ^ 56)
+          (l7 % 2 ^ 56)
+packed l0 l1 l2 l3 l4 l5 l6 l7 =
+    omega only (masked l0, masked l1, masked l2, masked l3, masked l4, masked l5, masked l6, masked l7,
+      bit_and-two-pow-sub-one 8 l1, bit_and-two-pow-sub-one 16 l2, bit_and-two-pow-sub-one 24 l3,
+      bit_and-two-pow-sub-one 32 l4, bit_and-two-pow-sub-one 40 l5, bit_and-two-pow-sub-one 48 l6)
+
+pub field-number-returns {𝓁} : field-number-returns-goal {𝓁}
+field-number-returns known =
+    let a = known.fields_of-a in
+    let l0 = known.l0.result in
+    let l1 = known.l1.result in
+    let l2 = known.l2.result in
+    let l3 = known.l3.result in
+    let l4 = known.l4.result in
+    let l5 = known.l5.result in
+    let l6 = known.l6.result in
+    let l7 = known.l7.result in
+    let once = taken a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.l6 a.l7 known.carry.result known.carry-2.result known.carry-3.result known.carry-4.result
+        known.carry-5.result known.carry-6.result known.carry-7.result known.more.result l0 l1 l2 l3 l4 l5 l6 l7
+        known.invariant_of-a.small known.carry.is known.carry-2.is known.carry-3.is known.carry-4.is known.carry-5.is
+        known.carry-6.is known.carry-7.is known.more.is known.l0.is known.l1.is known.l2.is known.l3.is known.l4.is
+        known.l5.is known.l6.is known.l7.is in
+    let same = sym (mod-eq_of_lt once.0)
+        ∙ congruent p _ (limbs a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.l6 a.l7) known.more.result 0 once.1 ∙ sym a.is in
+    (packed l0 l1 l2 l3 l4 l5 l6 l7 ∙ same , subst (λ n. n < p) same once.0)
